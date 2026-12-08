@@ -65,16 +65,31 @@ private val VesperTypography = Typography(
 private val VesperColorScheme = darkColorScheme(
     primary = WorshipGold,
     onPrimary = ObsidianCanvas,
+    primaryContainer = WorshipGoldSurface,
+    onPrimaryContainer = WorshipGold,
     secondary = ChoirCobalt,
     onSecondary = TextPrimary,
+    secondaryContainer = ChoirCobaltSurface,
+    onSecondaryContainer = Color(0xFF93C5FD),
+    tertiary = ChoirCobalt,
+    onTertiary = TextPrimary,
+    tertiaryContainer = ChoirCobaltSurface,
+    onTertiaryContainer = Color(0xFF93C5FD),
     background = ObsidianCanvas,
     onBackground = TextPrimary,
     surface = SlateCard,
     onSurface = TextPrimary,
     surfaceVariant = SlateElevated,
     onSurfaceVariant = TextSecondary,
+    surfaceContainerLowest = ObsidianCanvas,
+    surfaceContainerLow = SlateCard,
+    surfaceContainer = SlateCard,
+    surfaceContainerHigh = SlateElevated,
+    surfaceContainerHighest = SlatePressed,
     outline = SubtleHairline,
-    error = LiveRed
+    outlineVariant = SubtleHairline,
+    error = LiveRed,
+    onError = TextPrimary
 )
 
 @Composable

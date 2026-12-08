@@ -228,9 +228,11 @@ private fun StagePreviewCanvas(state: VesperUiState) {
             when (state.liveStatus) {
                 "BLACKOUT" -> Text("Audience screen blacked out", color = TextTertiary, fontSize = 12.sp)
                 "LOGO" -> {
-                    Text("VESPER", color = theme.accent, fontWeight = FontWeight.SemiBold, letterSpacing = 4.sp, fontSize = 18.sp)
-                    Spacer(Modifier.height(4.dp))
-                    Text("WORSHIP · REHEARSE · PRESENT", color = theme.text.copy(alpha = 0.75f), fontSize = 10.sp, letterSpacing = 1.5.sp)
+                    VesperEmblem(modifier = Modifier.size(44.dp))
+                    Spacer(Modifier.height(8.dp))
+                    Text("VESPER", color = theme.accent, fontWeight = FontWeight.SemiBold, letterSpacing = 4.sp, fontSize = 16.sp)
+                    Spacer(Modifier.height(2.dp))
+                    Text("WORSHIP · REHEARSE · PRESENT", color = theme.text.copy(alpha = 0.75f), fontSize = 9.sp, letterSpacing = 1.5.sp)
                 }
                 "LIVE" -> {
                     Text(slide?.title.orEmpty(), color = theme.accent, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)

@@ -1,6 +1,7 @@
 package com.vesperworship.app.choirsync
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -83,6 +84,12 @@ object VesperAudioManager {
             stop()
             val eff = if (muted) 0f else volume
             val mp = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
                 setDataSource(localPath)
                 setOnCompletionListener { onCompletion() }
                 prepare()

@@ -60,6 +60,7 @@ fun ChoirSyncScreen(
     var hostMonitorRole by remember { mutableStateOf("Full Mix") }
     var hostSyncPlaying by remember { mutableStateOf(false) }
     var hostPaused by remember { mutableStateOf(false) }
+    var isLocalPreview by remember { mutableStateOf(false) }
     var playbackPosMs by remember { mutableStateOf(0) }
     var playbackDurMs by remember { mutableStateOf(0) }
     var isScrubbing by remember { mutableStateOf(false) }
@@ -316,6 +317,8 @@ fun ChoirSyncScreen(
                     }
                     val startAt = System.currentTimeMillis() + leadTimeMs
                     onApplyJson(VesperNative.setHostPlayback(true, startAt, 0L))
+                    isLocalPreview = false
+                    hostPaused = false
                     statusBanner = "Scheduled Start Sync in ${leadTimeMs / 1000.0}s (${track.role})..."
                     scope.launch {
                         val wait = startAt - System.currentTimeMillis()
@@ -437,6 +440,11 @@ fun ChoirSyncScreen(
                                         applyHostSeek(target)
                                     },
                                     enabled = playbackDurMs > 0,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = TextPrimary,
+                                        activeTrackColor = ChoirCobalt,
+                                        inactiveTrackColor = SlatePressed
+                                    ),
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 Row(
@@ -453,6 +461,14 @@ fun ChoirSyncScreen(
                                             onClick = {
                                                 val nowPlaying = VesperAudioManager.togglePause()
                                                 hostPaused = !nowPlaying
+                                                if (isHosting && !isLocalPreview) {
+                                                    if (nowPlaying) {
+                                                        val pos = VesperAudioManager.currentPositionMs().toLong()
+                                                        onApplyJson(VesperNative.setHostPlayback(true, System.currentTimeMillis() + 600L, pos))
+                                                    } else {
+                                                        onApplyJson(VesperNative.setHostPlayback(false, 0L, playbackPosMs.toLong()))
+                                                    }
+                                                }
                                             },
                                             modifier = Modifier.size(36.dp)
                                         ) {
@@ -501,6 +517,11 @@ fun ChoirSyncScreen(
                                     VesperAudioManager.setVolume(v)
                                 },
                                 valueRange = 0f..1f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = TextPrimary,
+                                    activeTrackColor = ChoirCobalt,
+                                    inactiveTrackColor = SlatePressed
+                                ),
                                 modifier = Modifier.weight(1f)
                             )
                             Text(
@@ -569,7 +590,8 @@ fun ChoirSyncScreen(
                                                 }
                                                 Row {
                                                     IconButton(onClick = {
-                                                        val ok = VesperAudioManager.playTrack(track.localPath) { hostSyncPlaying = false; hostPaused = false }
+                                                        val ok = VesperAudioManager.playTrack(track.localPath) { hostSyncPlaying = false; hostPaused = false; isLocalPreview = false }
+                                                        isLocalPreview = ok
                                                         hostSyncPlaying = ok
                                                         hostPaused = false
                                                         statusBanner = if (ok) "Previewing ${track.role}: ${track.label}" else "Unable to play ${track.label}"

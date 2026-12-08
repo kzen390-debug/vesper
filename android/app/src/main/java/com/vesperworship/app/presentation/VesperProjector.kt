@@ -8,11 +8,15 @@ import android.os.Bundle
 import android.util.TypedValue
 import android.view.Display
 import android.view.Gravity
+import android.view.View
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.vesperworship.app.R
 
 class VesperProjector(context: Context, display: Display) : Presentation(context, display) {
     private lateinit var root: LinearLayout
+    private lateinit var logoView: ImageView
     private lateinit var titleView: TextView
     private lateinit var bodyView: TextView
     private lateinit var footerView: TextView
@@ -24,6 +28,12 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
             gravity = Gravity.CENTER
             setBackgroundColor(Color.parseColor("#0B0E11"))
             setPadding(84, 64, 84, 64)
+        }
+        logoView = ImageView(context).apply {
+            setImageResource(R.mipmap.ic_launcher)
+            val px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 84f, context.resources.displayMetrics).toInt()
+            layoutParams = LinearLayout.LayoutParams(px, px).apply { bottomMargin = 24 }
+            visibility = View.GONE
         }
         titleView = TextView(context).apply {
             setTextColor(Color.parseColor("#D4A359"))
@@ -48,6 +58,7 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
             setPadding(0, 36, 0, 0)
             text = "STANDBY"
         }
+        root.addView(logoView)
         root.addView(titleView)
         root.addView(bodyView)
         root.addView(footerView)
@@ -67,12 +78,14 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
         val (bg, fg, acc) = themeColors(themeId)
         when (status) {
             "BLACKOUT" -> {
+                logoView.visibility = View.GONE
                 root.setBackgroundColor(Color.BLACK)
                 titleView.text = ""
                 bodyView.text = ""
                 footerView.text = ""
             }
             "LOGO" -> {
+                logoView.visibility = View.VISIBLE
                 root.setBackgroundColor(bg)
                 titleView.setTextColor(acc)
                 bodyView.setTextColor(fg)
@@ -82,6 +95,7 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
                 footerView.text = ""
             }
             "LIVE" -> {
+                logoView.visibility = View.GONE
                 root.setBackgroundColor(bg)
                 titleView.setTextColor(acc)
                 bodyView.setTextColor(fg)
@@ -91,6 +105,7 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
                 footerView.text = pageInfo
             }
             else -> {
+                logoView.visibility = View.VISIBLE
                 root.setBackgroundColor(bg)
                 titleView.setTextColor(acc)
                 bodyView.setTextColor(fg)
