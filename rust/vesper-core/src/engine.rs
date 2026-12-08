@@ -121,6 +121,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 impl VesperEngine {
     pub fn new(data_dir: Option<PathBuf>) -> Self {
+        let initial_choir_songs = default_choir_songs(data_dir.as_deref());
         let mut engine = Self {
             data_dir,
             verses: builtin_verses(),
@@ -168,7 +169,7 @@ impl VesperEngine {
                 body: "Private operator notes — never projected to the audience display.".to_string(),
                 updated_at_ms: now_ms(),
             },
-            choir_songs: default_choir_songs(data_dir.as_deref()),
+            choir_songs: initial_choir_songs,
             choir_session: ChoirSyncSession::default(),
             state_sha256: String::new(),
             lan_running: false,
