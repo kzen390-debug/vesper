@@ -221,7 +221,7 @@ fun ChoirSyncScreen(
                 .onSuccess { snap ->
                     if (wasDisconnected || clockSync == null) {
                         wasDisconnected = false
-                        ChoirSyncListenerClient.syncClock(ip, connectedHostPort).onSuccess { csRes ->
+                        ChoirSyncListenerClient.measureClockOffset(ip, connectedHostPort).onSuccess { csRes ->
                             clockSync = csRes
                             rttMs = csRes.rttMs
                         }
@@ -1371,7 +1371,7 @@ fun ChoirSyncScreen(
                                             onClick = {
                                                 val ip = connectedHostIp ?: return@OutlinedButton
                                                 scope.launch {
-                                                    ChoirSyncListenerClient.syncClock(ip, connectedHostPort).onSuccess { csRes ->
+                                                    ChoirSyncListenerClient.measureClockOffset(ip, connectedHostPort).onSuccess { csRes ->
                                                         clockSync = csRes
                                                         rttMs = csRes.rttMs
                                                     }
@@ -1767,7 +1767,7 @@ fun ChoirSyncScreen(
                                     OnlineSongsClient.searchSongs(searchQuery)
                                         .onSuccess { list ->
                                             onlineResults = list
-                                            fetchMessage = if (list.isEmpty()) "No online lyrics found for "$searchQuery"" else "${list.size} matches found — tap to load"
+                                            fetchMessage = if (list.isEmpty()) "No online lyrics found for '$searchQuery'" else "${list.size} matches found — tap to load"
                                         }
                                         .onFailure { err ->
                                             fetchMessage = "Offline or lookup failed: ${err.message ?: "network error"}"

@@ -157,7 +157,7 @@ fun parseState(raw: String): VesperUiState {
                     sourceLabel = t.optString("source_label", "Local File")
                 )
             }
-            ChoirSongUi(s.optString("id"), s.optString("title"), s.optString("key_signature"), s.optInt("bpm", 80), s.optString("youtube_ref_url"), tracks)
+            ChoirSongUi(id = s.optString("id"), title = s.optString("title"), keySignature = s.optString("key_signature"), bpm = s.optInt("bpm", 80), youtubeRefUrl = s.optString("youtube_ref_url"), lyrics = s.optString("lyrics", ""), tracks = tracks)
         },
         choirSession = ChoirSessionUi(
             mode = csSess?.optString("mode", "IDLE") ?: "IDLE",

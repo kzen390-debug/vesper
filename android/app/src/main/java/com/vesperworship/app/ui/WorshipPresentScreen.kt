@@ -1689,7 +1689,7 @@ private fun SongsOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
                 !onlineSearched -> {
                     Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
                         Text(
-                            "Search by song title or artist (e.g. "Goodness of God", "Way Maker", "10,000 Reasons") to import songs into your offline library.",
+                            "Search by song title or artist (e.g. 'Goodness of God', 'Way Maker', '10,000 Reasons') to import songs into your offline library.",
                             color = TextTertiary,
                             fontSize = 12.5.sp,
                             textAlign = TextAlign.Center
@@ -1698,7 +1698,7 @@ private fun SongsOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
                 }
                 onlineResults.isEmpty() -> {
                     Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                        Text("No online songs matched "$onlineQuery". Try a shorter title or artist name.", color = TextSecondary, fontSize = 12.5.sp, textAlign = TextAlign.Center)
+                        Text("No online songs matched '$onlineQuery'. Try a shorter title or artist name.", color = TextSecondary, fontSize = 12.5.sp, textAlign = TextAlign.Center)
                     }
                 }
                 else -> {
