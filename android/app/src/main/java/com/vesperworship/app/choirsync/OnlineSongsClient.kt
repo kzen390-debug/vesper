@@ -114,4 +114,45 @@ object OnlineSongsClient {
             .filter { it.isNotEmpty() }
             .joinToString("\n")
     }
+
+    /**
+     * Strips LRC timestamps and ensures clean stanza breaks (\n\n) separating Verse / Chorus / Bridge
+     * blocks so Worship Present, ChoirSync, and Library stay cleanly formatted and synchronized.
+     */
+    fun formatLyricsIntoStanzas(raw: String): String {
+        val clean = stripLrcTimestamps(raw).replace("\r\n", "\n").trim()
+        if (clean.isEmpty()) return ""
+        if (clean.contains("\n\n")) {
+            return clean.split(Regex("\n{2,}"))
+                .map { block ->
+                    block.lines()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .joinToString("\n")
+                }
+                .filter { it.isNotBlank() }
+                .joinToString("\n\n")
+        }
+        val lines = clean.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val sectionRegex = Regex("^(\[?(verse|chorus|pre-chorus|bridge|outro|intro|tag|refrain|hook|interlude).*?\]?):?$", RegexOption.IGNORE_CASE)
+        val out = mutableListOf<String>()
+        val cur = mutableListOf<String>()
+        for (ln in lines) {
+            if (sectionRegex.matches(ln)) {
+                if (cur.isNotEmpty()) {
+                    out.add(cur.joinToString("\n"))
+                    cur.clear()
+                }
+                cur.add(ln)
+            } else {
+                cur.add(ln)
+                if (cur.size >= 4) {
+                    out.add(cur.joinToString("\n"))
+                    cur.clear()
+                }
+            }
+        }
+        if (cur.isNotEmpty()) out.add(cur.joinToString("\n"))
+        return out.joinToString("\n\n")
+    }
 }

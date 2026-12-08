@@ -164,7 +164,7 @@ private fun VesperAppShell(
     var engineReady by remember { mutableStateOf(false) }
     var showSplash by remember { mutableStateOf(true) }
     var updateInfo by remember { mutableStateOf<ReleaseInfo?>(null) }
-    var updateStatus by remember { mutableStateOf("Tap Check Now to check GitHub Releases.") }
+    var updateStatus by remember { mutableStateOf("Tap Check Now to check for Vesper updates.") }
     var downloadProgress by remember { mutableStateOf<Float?>(null) }
 
     fun applyJson(raw: String) {
@@ -231,7 +231,7 @@ private fun VesperAppShell(
                     onOpenLibrary = { route = VesperRoute.LIBRARY },
                     onCheckUpdate = {
                         scope.launch {
-                            updateStatus = "Checking GitHub Releases..."
+                            updateStatus = "Checking for updates..."
                             VesperUpdater.checkForUpdate()
                                 .onSuccess { rel ->
                                     updateInfo = rel

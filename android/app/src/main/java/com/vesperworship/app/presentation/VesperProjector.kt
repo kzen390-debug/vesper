@@ -2,7 +2,12 @@ package com.vesperworship.app.presentation
 
 import android.app.Presentation
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.ColorDrawable
@@ -63,9 +68,37 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
             setBackgroundColor(Color.parseColor("#0B0E11"))
             setPadding(84, 56, 84, 56)
         }
+        val emblemBmp = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888).also { bmp ->
+            val c = Canvas(bmp)
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#131C2B") }
+            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 6f
+                color = Color.parseColor("#D4A359")
+            }
+            val rect = RectF(8f, 8f, 248f, 248f)
+            c.drawRoundRect(rect, 56f, 56f, bgPaint)
+            c.drawRoundRect(rect, 56f, 56f, borderPaint)
+            val vPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 20f
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+                color = Color.parseColor("#F5F2EB")
+            }
+            val vPath = Path().apply {
+                moveTo(68f, 74f)
+                lineTo(128f, 188f)
+                lineTo(188f, 74f)
+            }
+            c.drawPath(vPath, vPaint)
+            val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#D4A359") }
+            c.drawCircle(128f, 78f, 11f, dotPaint)
+        }
         logoView = ImageView(context).apply {
-            setImageResource(R.mipmap.ic_launcher)
-            val px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 84f, context.resources.displayMetrics).toInt()
+            setImageBitmap(emblemBmp)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            val px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 116f, context.resources.displayMetrics).toInt()
             layoutParams = LinearLayout.LayoutParams(px, px).apply { bottomMargin = 24 }
             visibility = View.GONE
         }

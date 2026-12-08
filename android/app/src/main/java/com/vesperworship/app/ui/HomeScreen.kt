@@ -37,7 +37,10 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.res.painterResource
+import com.vesperworship.app.R
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -169,7 +172,16 @@ fun VesperHomeScreen(
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularGlassIconButton(
+                            icon = Icons.Default.FavoriteBorder,
+                            contentDescription = "Donate",
+                            showDot = false,
+                            dotColor = ChampagneGold
+                        ) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            activeModal = "donate"
+                        }
                         CircularGlassIconButton(
                             icon = Icons.Default.NotificationsNone,
                             contentDescription = "Announcements",
@@ -350,13 +362,30 @@ fun VesperHomeScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         "App Version: v${BuildConfig.VERSION_NAME}\n" +
-                            "Rust Core: ${state.engineVersion}\n" +
-                            "State Integrity: ${state.stateSha256.take(16).ifBlank { "verified" }}\n" +
-                            "LAN Receiver Port: ${state.lanPort} · Host Port: ${state.choirSession.hostPort}",
+                            "Core Engine: ${state.engineVersion}\n" +
+                            "LAN Display Port: ${state.lanPort} · ChoirSync Port: ${state.choirSession.hostPort}",
                         color = TextSecondary,
                         fontSize = 12.5.sp,
                         lineHeight = 19.sp
                     )
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0x99182030),
+                        border = BorderStroke(1.dp, ChampagneGold.copy(alpha = 0.28f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(16.dp))
+                            Column {
+                                Text("Developer Credits", color = TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Created & maintained by Kael", color = ChampagneGold, fontSize = 11.5.sp)
+                            }
+                        }
+                    }
                     HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
                     SettingsActionRow(Icons.Default.QrCode2, "Share Vesper (Offline QR & Nearby)") {
                         activeModal = "share"
@@ -392,9 +421,62 @@ fun VesperHomeScreen(
             body = "1. ChoirSync: Tap Host Session to lead a rehearsal, import audio from YouTube or local files for each vocal part, and sync playback with nearby choir phones on Wi-Fi or Hotspot.\n\n2. Worship Present: Tap Open Stage to project Scripture or lyrics over HDMI or LAN Receiver, or open Setlists to queue your service order."
         ) { activeModal = null }
 
+        "donate" -> AlertDialog(
+            onDismissRequest = { activeModal = null },
+            containerColor = Color(0xFF10151F),
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.Favorite, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(20.dp))
+                    Text("Support Vesper", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        "Vesper is built and maintained by Kael to stay free and ad-free for churches and choirs. Your voluntary GCash support helps keep the app maintained and updated.",
+                        color = TextSecondary,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color.White,
+                        border = BorderStroke(1.5.dp, ChampagneGold.copy(alpha = 0.55f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.gcash_donate_qr),
+                            contentDescription = "GCash Donate QR Code",
+                            contentScale = ContentScale.FillWidth,
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                        )
+                    }
+                    Text(
+                        "Scan via GCash / InstaPay or take a screenshot to donate anytime.",
+                        color = TextTertiary,
+                        fontSize = 11.5.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { activeModal = null }) {
+                    Text("Close", color = ChampagneGold, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        )
+
         "announcements" -> InfoDialog(
-            title = "What's New",
-            body = "Vesper v${BuildConfig.VERSION_NAME} Studio Hub is active.\n\n• Neutral smoked-glass studio interface with quick-resume rehearsal bar.\n• Direct one-tap launch into Host Session, Join as Singer, Open Stage, and Setlists.\n• Host-side YouTube audio import, synced seek/volume, and animated splash screen."
+            title = "What's New in v${BuildConfig.VERSION_NAME}",
+            body = "Public Release Highlights (v${BuildConfig.VERSION_NAME}):\n\n" +
+                "• ChoirSync Multi-Part Auto-Sync: Strict exact-role audio assignment (silent when a part has no track), automatic onset alignment across different vocal roles, collapsible audio parts, editable song titles, and clean scrollable lyrics on both Host (Focused view) and Singers.\n\n" +
+                "• Worship Present & TV/Cast Projection: True 16:9 WYSIWYG mirroring, dedicated Song Title Slide + Lyrics-Only slides, custom stage background image, full font customization, Stop control, custom Auto-Slide intervals, Sermon Notes & Outline projection, and crisp Vesper Logo display on HDMI & TV/Cast browsers.\n\n" +
+                "• Complete Offline Library: 3 complete 66-book offline Bibles (KJV, TAG, HIL) with unified collapsible navigation, 413+ cleaned Christian hymns, Online Song & Lyrics search with automatic Verse/Chorus separation, and separate Worship, ChoirSync, and Bible Library tabs."
         ) { activeModal = null }
 
         "updates" -> AlertDialog(
@@ -1067,7 +1149,7 @@ private fun shareInstalledApk(context: android.content.Context) {
     }.onFailure {
         val fallback = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, "Download Vesper: https://github.com/kzen390-debug/vesper/releases/latest")
+            putExtra(Intent.EXTRA_TEXT, "Vesper — Offline Worship Projection & ChoirSync Rehearsal Studio")
         }
         context.startActivity(Intent.createChooser(fallback, "Share Vesper Link"))
     }

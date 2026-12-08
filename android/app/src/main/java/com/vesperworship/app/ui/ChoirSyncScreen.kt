@@ -99,6 +99,8 @@ fun ChoirSyncScreen(
     var showNewSongDialog by remember { mutableStateOf(false) }
     var trackTargetSong by remember { mutableStateOf<ChoirSongUi?>(null) }
     var lyricsEditorSong by remember { mutableStateOf<ChoirSongUi?>(null) }
+    var editingSongMeta by remember { mutableStateOf<ChoirSongUi?>(null) }
+    var expandedTrackSongIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var showTroubleshooting by remember { mutableStateOf(false) }
     var partHasNoAudio by remember { mutableStateOf(false) }
@@ -723,6 +725,17 @@ fun ChoirSyncScreen(
                                             Text("ACTIVE", color = ChoirCobalt, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                                         }
                                         IconButton(
+                                            onClick = { editingSongMeta = song },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Edit,
+                                                contentDescription = "Edit Song",
+                                                tint = TextSecondary,
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                        }
+                                        IconButton(
                                             onClick = { focusedSongId = if (isFocused) null else song.id },
                                             modifier = Modifier.size(34.dp)
                                         ) {
@@ -736,36 +749,75 @@ fun ChoirSyncScreen(
                                     }
                                 }
 
-                                song.tracks.forEach { track ->
-                                    Surface(shape = RoundedCornerShape(10.dp), color = SlateElevated, modifier = Modifier.fillMaxWidth()) {
+                                if (song.tracks.isNotEmpty()) {
+                                    val tracksExpanded = expandedTrackSongIds.contains(song.id)
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color(0x99161E2E),
+                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.09f)),
+                                        modifier = Modifier.fillMaxWidth().clickable {
+                                            expandedTrackSongIds = if (tracksExpanded) expandedTrackSongIds - song.id else expandedTrackSongIds + song.id
+                                        }
+                                    ) {
                                         Row(
-                                            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
-                                            Column(Modifier.weight(1f)) {
-                                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    Box(Modifier.clip(RoundedCornerShape(5.dp)).background(ChoirCobalt.copy(alpha = 0.2f)).padding(horizontal = 7.dp, vertical = 2.dp)) {
-                                                        Text(track.role, color = ChoirCobalt, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                                    }
-                                                    Spacer(Modifier.width(6.dp))
-                                                    Text(track.sourceLabel, color = TextTertiary, fontSize = 10.sp)
-                                                }
-                                                Spacer(Modifier.height(2.dp))
-                                                Text(track.label, color = TextPrimary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Icon(Icons.Default.GraphicEq, contentDescription = null, tint = ChoirCobalt, modifier = Modifier.size(15.dp))
+                                                Text(
+                                                    "Audio Parts (${song.tracks.size}): ${song.tracks.joinToString(", ") { it.role }}",
+                                                    color = TextSecondary,
+                                                    fontSize = 12.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
                                             }
-                                            Row {
-                                                IconButton(onClick = {
-                                                    val ok = VesperAudioManager.playTrack(track.localPath) { hostSyncPlaying = false; hostPaused = false; isLocalPreview = false }
-                                                    isLocalPreview = ok
-                                                    hostSyncPlaying = ok
-                                                    hostPaused = false
-                                                    statusBanner = if (ok) "Previewing ${track.role}: ${track.label}" else "Unable to play ${track.label}"
-                                                }, modifier = Modifier.size(32.dp)) {
-                                                    Icon(Icons.Default.PlayArrow, contentDescription = "Preview", tint = ChoirCobalt)
-                                                }
-                                                IconButton(onClick = { onApplyJson(VesperNative.removeChoirTrack(song.id, track.id)) }, modifier = Modifier.size(32.dp)) {
-                                                    Icon(Icons.Default.Close, contentDescription = "Remove", tint = TextTertiary, modifier = Modifier.size(16.dp))
+                                            Icon(
+                                                if (tracksExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                                contentDescription = "Toggle Audio Parts",
+                                                tint = ChoirCobalt,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                    AnimatedVisibility(visible = tracksExpanded, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            song.tracks.forEach { track ->
+                                                Surface(shape = RoundedCornerShape(10.dp), color = SlateElevated, modifier = Modifier.fillMaxWidth()) {
+                                                    Row(
+                                                        Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.SpaceBetween
+                                                    ) {
+                                                        Column(Modifier.weight(1f)) {
+                                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                                Box(Modifier.clip(RoundedCornerShape(5.dp)).background(ChoirCobalt.copy(alpha = 0.2f)).padding(horizontal = 7.dp, vertical = 2.dp)) {
+                                                                    Text(track.role, color = ChoirCobalt, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                                                }
+                                                                Spacer(Modifier.width(6.dp))
+                                                                Text(track.sourceLabel, color = TextTertiary, fontSize = 10.sp)
+                                                            }
+                                                            Spacer(Modifier.height(2.dp))
+                                                            Text(track.label, color = TextPrimary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                        }
+                                                        Row {
+                                                            IconButton(onClick = {
+                                                                val ok = VesperAudioManager.playTrack(track.localPath) { hostSyncPlaying = false; hostPaused = false; isLocalPreview = false }
+                                                                isLocalPreview = ok
+                                                                hostSyncPlaying = ok
+                                                                hostPaused = false
+                                                                statusBanner = if (ok) "Previewing ${track.role}: ${track.label}" else "Unable to play ${track.label}"
+                                                            }, modifier = Modifier.size(32.dp)) {
+                                                                Icon(Icons.Default.PlayArrow, contentDescription = "Preview", tint = ChoirCobalt)
+                                                            }
+                                                            IconButton(onClick = { onApplyJson(VesperNative.removeChoirTrack(song.id, track.id)) }, modifier = Modifier.size(32.dp)) {
+                                                                Icon(Icons.Default.Close, contentDescription = "Remove", tint = TextTertiary, modifier = Modifier.size(16.dp))
+                                                            }
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -1846,7 +1898,7 @@ fun ChoirSyncScreen(
                     if (onlineResults.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             onlineResults.take(4).forEach { res ->
-                                val cleanFetched = res.plainLyrics.ifBlank { OnlineSongsClient.stripLrcTimestamps(res.syncedLyrics) }.trim()
+                                val cleanFetched = OnlineSongsClient.formatLyricsIntoStanzas(res.plainLyrics.ifBlank { res.syncedLyrics })
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
                                     color = SlateElevated,
@@ -1953,6 +2005,43 @@ fun ChoirSyncScreen(
             },
             dismissButton = {
                 TextButton(onClick = { lyricsEditorSong = null }) { Text("Cancel") }
+            }
+        )
+    }
+    editingSongMeta?.let { song ->
+        var editTitle by remember(song.id) { mutableStateOf(song.title) }
+        var editKey by remember(song.id) { mutableStateOf(song.keySignature) }
+        var editBpm by remember(song.id) { mutableStateOf(song.bpm.toString()) }
+        var editYt by remember(song.id) { mutableStateOf(song.youtubeRefUrl) }
+        AlertDialog(
+            onDismissRequest = { editingSongMeta = null },
+            containerColor = SlateCard,
+            title = { Text("Edit Song Details", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 17.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = editTitle, onValueChange = { editTitle = it }, label = { Text("Song Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = editKey, onValueChange = { editKey = it }, label = { Text("Key") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = editBpm, onValueChange = { editBpm = it.filter { c -> c.isDigit() } }, label = { Text("BPM") }, singleLine = true, modifier = Modifier.weight(1f))
+                    }
+                    OutlinedTextField(value = editYt, onValueChange = { editYt = it }, label = { Text("YouTube Reference URL (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val cleanTitle = editTitle.trim()
+                    if (cleanTitle.isNotEmpty()) {
+                        onApplyJson(VesperNative.upsertChoirSong(song.id, cleanTitle, editKey.trim().ifBlank { "C Major" }, editBpm.toIntOrNull() ?: 80, editYt.trim()))
+                        if (state.choirSession.activeSongId == song.id) {
+                            onApplyJson(VesperNative.setHostActiveSong(song.id, cleanTitle))
+                        }
+                        statusBanner = "Updated '$cleanTitle'"
+                        editingSongMeta = null
+                    }
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingSongMeta = null }) { Text("Cancel") }
             }
         )
     }

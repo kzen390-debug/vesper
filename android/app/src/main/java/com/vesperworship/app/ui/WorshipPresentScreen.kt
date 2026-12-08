@@ -557,7 +557,7 @@ private fun StagePreviewCanvas(state: VesperUiState) {
         "right" -> Alignment.End
         else -> Alignment.CenterHorizontally
     }
-    val isSong = slide?.sourceKind.equals("HYMN", ignoreCase = true) || slide?.sourceKind.equals("SONG", ignoreCase = true)
+    val isSong = slide?.sourceKind.equals("HYMN", ignoreCase = true) || slide?.sourceKind.equals("SONG", ignoreCase = true) || slide?.sourceKind.equals("SERMON", ignoreCase = true)
     val isSongTitleSlide = isSong && (slide?.currentPage ?: 0) == 0
     val isSongLyricsSlide = isSong && (slide?.currentPage ?: 0) > 0
 
@@ -1607,7 +1607,7 @@ private fun NumberPillGrid(
 }
 
 @Composable
-private fun SongsOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
+private fun SongsOperatorTab(state: VesperUiState, onApply: (String) -> Unit, isLibraryMode: Boolean = false) {
     val scope = rememberCoroutineScope()
     var songSourceTab by remember { mutableIntStateOf(0) } // 0 = Local Songs, 1 = Online Songs
     var showAdd by remember { mutableStateOf(false) }
@@ -1772,12 +1772,21 @@ private fun SongsOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                TextButton(onClick = { onApply(VesperNative.addServiceItem("HYMN", hymn.title, hymn.author, hymn.body)) }) {
-                                    Text("+ Service", fontSize = 12.sp, color = TextSecondary)
+                            if (isLibraryMode) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    StagePrimaryPill("View Lyrics") { viewingHymn = hymn }
+                                    TextButton(onClick = { editingHymn = hymn }) {
+                                        Text("Edit Lyrics", fontSize = 12.sp, color = TextSecondary)
+                                    }
                                 }
-                                StagePrimaryPill("Show Live") {
-                                    onApply(VesperNative.publishDirect(hymn.title, hymn.author, hymn.body, "HYMN"))
+                            } else {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    TextButton(onClick = { onApply(VesperNative.addServiceItem("HYMN", hymn.title, hymn.author, hymn.body)) }) {
+                                        Text("+ Service", fontSize = 12.sp, color = TextSecondary)
+                                    }
+                                    StagePrimaryPill("Show Live") {
+                                        onApply(VesperNative.publishDirect(hymn.title, hymn.author, hymn.body, "HYMN"))
+                                    }
                                 }
                             }
                         }
@@ -1863,7 +1872,7 @@ private fun SongsOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 14.dp)) {
                         items(onlineResults, key = { it.id }) { song ->
                             val cleanLyrics = remember(song) {
-                                song.plainLyrics.ifBlank { OnlineSongsClient.stripLrcTimestamps(song.syncedLyrics) }.trim()
+                                OnlineSongsClient.formatLyricsIntoStanzas(song.plainLyrics.ifBlank { song.syncedLyrics })
                             }
                             val songKey = "${song.title.trim().lowercase()}|${song.artist.trim().lowercase()}"
                             val alreadySaved = savedOnlineIds.contains(song.id) || localSongKeySet.contains(songKey)
@@ -2007,9 +2016,83 @@ private fun SongsOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
 
 @Composable
 private fun ServiceOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
+    var subTab by remember { mutableIntStateOf(0) } // 0 = Service Plan, 1 = Sermon Notes
+    var sermonTitle by remember(state.noteTitle) { mutableStateOf(state.noteTitle) }
+    var sermonBody by remember(state.noteBody) { mutableStateOf(state.noteBody) }
+    var savedToast by remember { mutableStateOf(false) }
+
     Column(Modifier.fillMaxSize()) {
-        Text("Service Plan (${state.serviceOrder.size})", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-        Spacer(Modifier.height(8.dp))
+        VesperSegmentedToggle(
+            options = listOf("Service Plan (${state.serviceOrder.size})", "Sermon Notes"),
+            selectedIndex = subTab,
+            accent = StageChampagne,
+            onSelect = { subTab = it }
+        )
+        Spacer(Modifier.height(10.dp))
+        if (subTab == 1) {
+            Column(
+                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                GlassSurface(shape = RoundedCornerShape(16.dp), tint = StageSmokedCard, accentBorder = StageChampagne, borderAlpha = 0.25f) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Preacher Outline & Sermon Notes", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
+                        Text(
+                            "Separate points with a blank line to project each sermon point as its own clean slide.",
+                            color = TextSecondary,
+                            fontSize = 11.5.sp
+                        )
+                        OutlinedTextField(
+                            value = sermonTitle,
+                            onValueChange = { sermonTitle = it; savedToast = false },
+                            label = { Text("Sermon Title / Topic") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = sermonBody,
+                            onValueChange = { sermonBody = it; savedToast = false },
+                            label = { Text("Outline & Key Points (blank line = next slide)") },
+                            minLines = 7,
+                            maxLines = 14,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (savedToast) {
+                            Text("Sermon notes saved offline.", color = StageChampagne, fontSize = 12.sp)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedButton(
+                                onClick = {
+                                    onApply(VesperNative.saveSermonNote(sermonTitle.trim(), sermonBody.trim()))
+                                    savedToast = true
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) { Text("Save", fontSize = 12.sp) }
+                            OutlinedButton(
+                                onClick = {
+                                    val t = sermonTitle.trim().ifBlank { "Sermon Outline" }
+                                    val b = sermonBody.trim()
+                                    if (b.isNotBlank()) {
+                                        onApply(VesperNative.saveSermonNote(t, b))
+                                        onApply(VesperNative.addServiceItem("SERMON", t, "Sermon Outline", b))
+                                        savedToast = true
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) { Text("+ Service", fontSize = 12.sp) }
+                            StagePrimaryPill("Show Live") {
+                                val t = sermonTitle.trim().ifBlank { "Sermon Outline" }
+                                val b = sermonBody.trim()
+                                if (b.isNotBlank()) {
+                                    onApply(VesperNative.saveSermonNote(t, b))
+                                    onApply(VesperNative.publishDirect(t, "Sermon Outline", b, "SERMON"))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 14.dp)) {
             items(state.serviceOrder, key = { it.id }) { item ->
                 Surface(shape = RoundedCornerShape(16.dp), color = StageSmokedCard, border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)), modifier = Modifier.fillMaxWidth()) {
@@ -2037,6 +2120,7 @@ private fun ServiceOperatorTab(state: VesperUiState, onApply: (String) -> Unit) 
                     }
                 }
             }
+        }
         }
     }
 }
@@ -2153,7 +2237,10 @@ private fun ThemesOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
         items(StageThemes, key = { it.id }) { theme ->
             val selected = state.themeId == theme.id
             TactileGlassCard(
-                onClick = { onApply(VesperNative.setTheme(theme.id)) },
+                onClick = {
+                    if (state.customBgPath.isNotBlank()) onApply(VesperNative.setCustomBgPath(""))
+                    onApply(VesperNative.setTheme(theme.id))
+                },
                 shape = RoundedCornerShape(16.dp),
                 tint = theme.bg,
                 accentBorder = if (selected) StageChampagne else Color.White,
@@ -2281,10 +2368,7 @@ fun VesperLibraryScreen(
                                 tint = TextPrimary
                             ) { onBackHome() }
                             Spacer(Modifier.width(8.dp))
-                            Column {
-                                Text("Library", color = Color(0xFFF8FAFC), fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                                Text("Worship Songs · ChoirSync Audio · Offline Bible", color = StageChampagne, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
-                            }
+                            Text("Library", color = Color(0xFFF8FAFC), fontWeight = FontWeight.Bold, fontSize = 20.sp)
                         }
                         StagePrimaryPill("Stage") { onOpenWorshipPresent() }
                     }
@@ -2305,7 +2389,7 @@ fun VesperLibraryScreen(
                     .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
                 when (tab) {
-                    0 -> SongsOperatorTab(state, onApplyJson)
+                    0 -> SongsOperatorTab(state, onApplyJson, isLibraryMode = true)
                     1 -> ChoirSyncLibraryTab(state, onApplyJson)
                     else -> OrganizedBibleBrowser(
                         state = state,
@@ -2462,24 +2546,86 @@ private fun ChoirSyncLibraryTab(state: VesperUiState, onApply: (String) -> Unit)
     }
 
     editingChoirSong?.let { song ->
+        val libScope = rememberCoroutineScope()
         var text by remember(song.id) { mutableStateOf(OnlineSongsClient.stripLrcTimestamps(song.lyrics).trim()) }
+        var lyrQuery by remember(song.id) { mutableStateOf(song.title) }
+        var lyrResults by remember { mutableStateOf<List<OnlineSongResult>>(emptyList()) }
+        var lyrFetching by remember { mutableStateOf(false) }
+        var lyrMsg by remember { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { editingChoirSong = null },
             containerColor = SlateCard,
             title = { Text("ChoirSync Lyrics • ${song.title}", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp) },
             text = {
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    label = { Text("Lyrics") },
-                    minLines = 8,
-                    maxLines = 14,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 450.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = lyrQuery,
+                            onValueChange = { lyrQuery = it },
+                            label = { Text("Search Online Lyrics", fontSize = 12.sp) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            enabled = !lyrFetching && lyrQuery.isNotBlank(),
+                            onClick = {
+                                lyrFetching = true
+                                lyrMsg = null
+                                libScope.launch {
+                                    OnlineSongsClient.searchSongs(lyrQuery)
+                                        .onSuccess { list ->
+                                            lyrResults = list
+                                            lyrMsg = if (list.isEmpty()) "No online lyrics found for '$lyrQuery'" else "${list.size} matches — tap to load"
+                                        }
+                                        .onFailure { err -> lyrMsg = "Search failed: ${err.message ?: "offline"}" }
+                                    lyrFetching = false
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                        ) { Text(if (lyrFetching) "..." else "Fetch", fontSize = 12.sp) }
+                    }
+                    lyrMsg?.let { Text(it, color = ChoirCobalt, fontSize = 11.5.sp) }
+                    if (lyrResults.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            lyrResults.take(4).forEach { res ->
+                                val cleanFetched = OnlineSongsClient.formatLyricsIntoStanzas(res.plainLyrics.ifBlank { res.syncedLyrics })
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = SlateElevated,
+                                    border = BorderStroke(1.dp, SubtleHairline),
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        text = cleanFetched
+                                        lyrResults = emptyList()
+                                        lyrMsg = "Loaded lyrics from ${res.artist.ifBlank { "Online Catalog" }}"
+                                    }
+                                ) {
+                                    Row(Modifier.padding(9.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(res.title, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(res.artist.ifBlank { "Unknown Artist" }, color = TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        Text("Load", color = ChoirCobalt, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        label = { Text("Lyrics") },
+                        minLines = 8,
+                        maxLines = 14,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             },
             confirmButton = {
                 Button(onClick = {
-                    onApply(VesperNative.setChoirSongLyrics(song.id, OnlineSongsClient.stripLrcTimestamps(text).trim()))
+                    onApply(VesperNative.setChoirSongLyrics(song.id, OnlineSongsClient.formatLyricsIntoStanzas(text)))
                     editingChoirSong = null
                 }) { Text("Save Lyrics") }
             },

@@ -40,7 +40,7 @@ object VesperUpdater {
             }
             val code = conn.responseCode
             if (code !in 200..299) {
-                throw IllegalStateException("GitHub API returned HTTP $code")
+                throw IllegalStateException("Update server returned HTTP $code")
             }
             val body = conn.inputStream.bufferedReader().use { it.readText() }
             conn.disconnect()
@@ -81,20 +81,36 @@ object VesperUpdater {
             val partFile = File(dir, "${release.apkName}.part")
             val outFile = File(dir, release.apkName)
 
-            val conn = (URL(release.apkUrl).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = true
-                connectTimeout = 15_000
-                readTimeout = 30_000
-                setRequestProperty("User-Agent", "Vesper-Android/${BuildConfig.VERSION_NAME}")
+            var currentUrl = release.apkUrl
+            var conn: HttpURLConnection? = null
+            var code = -1
+            for (hop in 0 until 6) {
+                val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = 15_000
+                    readTimeout = 35_000
+                    setRequestProperty("User-Agent", "Vesper-Android/${BuildConfig.VERSION_NAME}")
+                    setRequestProperty("Accept", "application/octet-stream, */*")
+                }
+                code = c.responseCode
+                if (code in listOf(301, 302, 303, 307, 308)) {
+                    val loc = c.getHeaderField("Location")
+                    c.disconnect()
+                    if (loc.isNullOrBlank()) throw IllegalStateException("Redirect missing location")
+                    currentUrl = URL(URL(currentUrl), loc).toString()
+                    continue
+                }
+                conn = c
+                break
             }
-            val code = conn.responseCode
+            val activeConn = conn ?: throw IllegalStateException("Too many redirects while downloading update")
             if (code !in 200..299) {
-                conn.disconnect()
-                throw IllegalStateException("APK download returned HTTP $code")
+                activeConn.disconnect()
+                throw IllegalStateException("Update download failed (HTTP $code)")
             }
-            val total = conn.contentLengthLong.coerceAtLeast(1L)
+            val total = activeConn.contentLengthLong.coerceAtLeast(1L)
             try {
-                conn.inputStream.use { input ->
+                activeConn.inputStream.use { input ->
                     FileOutputStream(partFile).use { output ->
                         val buf = ByteArray(16 * 1024)
                         var readTotal = 0L
@@ -111,7 +127,7 @@ object VesperUpdater {
                 partFile.delete()
                 throw t
             } finally {
-                conn.disconnect()
+                activeConn.disconnect()
             }
 
             if (outFile.exists()) outFile.delete()

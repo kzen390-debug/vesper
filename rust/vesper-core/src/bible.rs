@@ -368,13 +368,56 @@ fn is_standalone_verse_marker(line: &str) -> bool {
     false
 }
 
+fn strip_leading_verse_number(line: &str) -> &str {
+    let t = line.trim();
+    // Strip "[1] ", "(1) ", "1. ", "1) ", "1: ", or "1 " when followed by a letter/quote
+    let bytes = t.as_bytes();
+    if bytes.is_empty() {
+        return t;
+    }
+    // Pattern: "[12] text" or "(12) text"
+    if (bytes[0] == b'[' || bytes[0] == b'(') && bytes.len() > 3 {
+        let close = if bytes[0] == b'[' { b']' } else { b')' };
+        if let Some(pos) = bytes[1..bytes.len().min(5)].iter().position(|&c| c == close) {
+            let num_part = &t[1..1 + pos];
+            if !num_part.is_empty() && num_part.chars().all(|c| c.is_ascii_digit()) {
+                return t[2 + pos..].trim_start();
+            }
+        }
+    }
+    // Pattern: "1. text", "2) text", "1: text", or "1 Text"
+    let mut d = 0usize;
+    while d < bytes.len() && d < 3 && bytes[d].is_ascii_digit() {
+        d += 1;
+    }
+    if d > 0 && d < bytes.len() {
+        let rest = &t[d..];
+        if let Some(after) = rest.strip_prefix('.').or_else(|| rest.strip_prefix(')')).or_else(|| rest.strip_prefix(':')) {
+            let trimmed = after.trim_start();
+            if !trimmed.is_empty() {
+                return trimmed;
+            }
+        } else if let Some(after_sp) = rest.strip_prefix(' ') {
+            let trimmed = after_sp.trim_start();
+            if let Some(first_ch) = trimmed.chars().next() {
+                if first_ch.is_alphabetic() || first_ch == ''' || first_ch == '"' {
+                    return trimmed;
+                }
+            }
+        }
+    }
+    t
+}
+
 pub fn clean_hymn_body(raw: &str) -> String {
     let mut cleaned_stanzas: Vec<String> = Vec::new();
     for stanza in raw.replace("\r\n", "\n").split("\n\n") {
-        let lines: Vec<&str> = stanza
+        let lines: Vec<String> = stanza
             .lines()
             .map(|l| l.trim())
             .filter(|l| !l.is_empty() && !is_standalone_verse_marker(l))
+            .map(|l| strip_leading_verse_number(l).to_string())
+            .filter(|l| !l.is_empty())
             .collect();
         if !lines.is_empty() {
             cleaned_stanzas.push(lines.join("\n"));
@@ -390,7 +433,7 @@ pub fn paginate_slide(title: &str, subtitle: &str, body: &str, source_kind: &str
     let kind = source_kind.trim().to_uppercase();
     let clamped = scale_percent.clamp(70, 160);
 
-    if kind == "HYMN" {
+    if kind == "HYMN" || kind == "SERMON" {
         let mut pages = Vec::new();
         let clean_title = title.trim();
         let clean_sub = subtitle.trim();
@@ -400,7 +443,7 @@ pub fn paginate_slide(title: &str, subtitle: &str, body: &str, source_kind: &str
             pages.push(clean_title.to_string());
         }
         let max_chars: usize = ((240.0 * (100.0 / clamped as f64)).round() as usize).clamp(110, 340);
-        let cleaned = clean_hymn_body(body);
+        let cleaned = if kind == "HYMN" { clean_hymn_body(body) } else { body.replace("\r\n", "\n") };
         let trimmed = cleaned.trim();
         if !trimmed.is_empty() {
             for stanza in trimmed.split("\n\n") {

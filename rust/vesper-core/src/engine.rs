@@ -234,6 +234,7 @@ impl VesperEngine {
                 self.live.custom_bg_path = data.custom_bg_path;
                 self.service_order = data.service_order;
                 self.hymns = data.hymns;
+                for h in &mut self.hymns { h.body = clean_hymn_body(&h.body); }
                 if self.hymns.len() < 20 {
                     for (id, title, author, body) in builtin_hymns() {
                         if !self.hymns.iter().any(|h| h.id == id || h.title.eq_ignore_ascii_case(&title)) {

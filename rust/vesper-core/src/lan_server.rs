@@ -27,6 +27,7 @@ const RECEIVER_HTML: &str = r#"<!doctype html>
 </head>
 <body>
 <div class="wrap" id="wrap">
+  <div id="logoWrap" style="display:none;margin-bottom:20px;"><svg width="112" height="112" viewBox="0 0 112 112" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="vg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#1A2639"/><stop offset="100%" stop-color="#0A101B"/></linearGradient></defs><rect x="4" y="4" width="104" height="104" rx="26" fill="url(#vg)" stroke="#D4A359" stroke-width="2.5"/><path d="M30 32 L56 82 L82 32" fill="none" stroke="#F5F2EB" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/><circle cx="56" cy="34" r="5" fill="#D4A359"/></svg></div>
   <div id="title" class="title">VESPER</div>
   <div id="body" class="body" style="font-size:38px">Word and worship, in sync.</div>
 </div>
@@ -65,9 +66,11 @@ async function poll(){
     const t = document.getElementById('title');
     const c = document.getElementById('body');
     const badge = document.getElementById('badge');
+    const logoWrap = document.getElementById('logoWrap');
     const [bg, fg, acc] = themes[d.theme_id] || themes.obsidian;
     if(d.status === 'BLACKOUT'){
       b.classList.add('blackout');
+      logoWrap.style.display = 'none';
       badge.textContent = 'BLACKOUT';
     } else if(d.status === 'LOGO'){
       b.classList.remove('blackout');
@@ -78,6 +81,8 @@ async function poll(){
         b.style.background = bg;
       }
       b.style.color = fg; t.style.color = acc;
+      logoWrap.style.display = 'block';
+      w.style.textAlign = 'center';
       t.style.display = 'block';
       t.textContent = 'VESPER';
       c.className = 'body';
@@ -105,7 +110,9 @@ async function poll(){
       c.style.lineHeight = ((d.line_spacing_pct || 135) / 100).toFixed(2);
 
       const page = (d.slide.pages && d.slide.pages[d.slide.current_page]) || '';
-      const isHymn = (d.slide.source_kind || '').toUpperCase() === 'HYMN';
+      logoWrap.style.display = 'none';
+      const sk = (d.slide.source_kind || '').toUpperCase();
+      const isHymn = sk === 'HYMN' || sk === 'SERMON';
       const isTitleSlide = isHymn && d.slide.current_page === 0;
 
       if (isTitleSlide) {
@@ -147,6 +154,7 @@ async function poll(){
       c.style.color = fg;
       c.style.fontSize = '30px';
       c.textContent = 'Standby — Ready for projection';
+      logoWrap.style.display = 'none';
       badge.textContent = 'STANDBY';
     }
   }catch(e){}
