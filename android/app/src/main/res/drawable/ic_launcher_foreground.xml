@@ -4,31 +4,29 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Open Scripture Book -->
     <path
         android:fillColor="#00000000"
-        android:strokeColor="#C89B3C"
-        android:strokeWidth="4.2"
+        android:strokeColor="#D4A359"
+        android:strokeWidth="4.0"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:pathData="M28,68 C36,63 46,63 54,68 C62,63 72,63 80,68 L80,44 C72,39 62,39 54,44 C46,39 36,39 28,44 Z" />
+        android:pathData="M29,67 C37,62 46,62 54,67 C62,62 71,62 79,67 L79,45 C71,40 62,40 54,45 C46,40 37,40 29,45 Z" />
     <path
         android:fillColor="#00000000"
-        android:strokeColor="#F6F1E7"
-        android:strokeWidth="3.2"
+        android:strokeColor="#F5F2EB"
+        android:strokeWidth="2.8"
         android:strokeLineCap="round"
-        android:pathData="M54,44 L54,68" />
-    <!-- Worship Soundwave Arcs -->
+        android:pathData="M54,45 L54,67" />
     <path
         android:fillColor="#00000000"
-        android:strokeColor="#C89B3C"
+        android:strokeColor="#3B82F6"
         android:strokeWidth="3.0"
         android:strokeLineCap="round"
-        android:pathData="M43,34 C47,30 61,30 65,34" />
+        android:pathData="M42,35 C47,30 61,30 66,35" />
     <path
         android:fillColor="#00000000"
-        android:strokeColor="#F6F1E7"
-        android:strokeWidth="2.4"
+        android:strokeColor="#D4A359"
+        android:strokeWidth="2.2"
         android:strokeLineCap="round"
-        android:pathData="M36,27 C45,20 63,20 72,27" />
+        android:pathData="M35,28 C45,21 63,21 73,28" />
 </vector>

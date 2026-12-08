@@ -1,4 +1,5 @@
 use crate::bible::{builtin_verses, paginate_text, search_verses, ScriptureVerse};
+use crate::choirsync::{default_choir_songs, ChoirSong, ChoirSyncSession, ChoirTrack};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -11,6 +12,7 @@ pub enum OutputStatus {
     Standby,
     Live,
     Blackout,
+    Logo,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -28,6 +30,7 @@ pub struct LiveSnapshot {
     pub status: OutputStatus,
     pub slide: Option<SlidePayload>,
     pub scale_percent: u32,
+    pub theme_id: String,
     pub updated_at_ms: u64,
 }
 
@@ -58,9 +61,17 @@ pub struct SermonNote {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistedData {
     pub scale_percent: u32,
+    #[serde(default = "default_theme_id")]
+    pub theme_id: String,
     pub service_order: Vec<ServiceItem>,
     pub hymns: Vec<HymnItem>,
     pub sermon_note: SermonNote,
+    #[serde(default = "default_choir_songs")]
+    pub choir_songs: Vec<ChoirSong>,
+}
+
+fn default_theme_id() -> String {
+    "obsidian".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,6 +82,8 @@ pub struct UiStateResponse {
     pub service_order: Vec<ServiceItem>,
     pub hymns: Vec<HymnItem>,
     pub sermon_note: SermonNote,
+    pub choir_songs: Vec<ChoirSong>,
+    pub choir_session: ChoirSyncSession,
     pub can_undo_hymn: bool,
     pub state_sha256: String,
     pub lan_running: bool,
@@ -86,6 +99,8 @@ pub struct VesperEngine {
     hymns: Vec<HymnItem>,
     removed_hymn_undo: Option<(usize, HymnItem)>,
     sermon_note: SermonNote,
+    choir_songs: Vec<ChoirSong>,
+    pub choir_session: ChoirSyncSession,
     state_sha256: String,
     pub lan_running: bool,
     pub lan_port: u16,
@@ -101,14 +116,7 @@ fn now_ms() -> u64 {
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
-    let digest = hasher.finalize();
-    digest.iter().map(|b| format!("{:02x}", b)).collect()
-}
-
-impl Default for VesperEngine {
-    fn default() -> Self {
-        Self::new(None)
-    }
+    hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect()
 }
 
 impl VesperEngine {
@@ -121,6 +129,7 @@ impl VesperEngine {
                 status: OutputStatus::Standby,
                 slide: None,
                 scale_percent: 100,
+                theme_id: "obsidian".to_string(),
                 updated_at_ms: now_ms(),
             },
             service_order: vec![
@@ -144,24 +153,13 @@ impl VesperEngine {
                     id: "hymn-doxology".to_string(),
                     title: "Doxology (Old 100th)".to_string(),
                     author: "Thomas Ken (Public Domain)".to_string(),
-                    body: "Praise God, from whom all blessings flow;
-Praise Him, all creatures here below;
-Praise Him above, ye heavenly host;
-Praise Father, Son, and Holy Ghost. Amen.".to_string(),
+                    body: "Praise God, from whom all blessings flow;\nPraise Him, all creatures here below;\nPraise Him above, ye heavenly host;\nPraise Father, Son, and Holy Ghost. Amen.".to_string(),
                 },
                 HymnItem {
                     id: "hymn-amazing-grace".to_string(),
                     title: "Amazing Grace".to_string(),
                     author: "John Newton (Public Domain)".to_string(),
-                    body: "Amazing grace! how sweet the sound,
-That saved a wretch like me!
-I once was lost, but now am found,
-Was blind, but now I see.
-
-'Twas grace that taught my heart to fear,
-And grace my fears relieved;
-How precious did that grace appear
-The hour I first believed.".to_string(),
+                    body: "Amazing grace! how sweet the sound,\nThat saved a wretch like me!\nI once was lost, but now am found,\nWas blind, but now I see.\n\n'Twas grace that taught my heart to fear,\nAnd grace my fears relieved;\nHow precious did that grace appear\nThe hour I first believed.".to_string(),
                 },
             ],
             removed_hymn_undo: None,
@@ -170,6 +168,8 @@ The hour I first believed.".to_string(),
                 body: "Private operator notes — never projected to the audience display.".to_string(),
                 updated_at_ms: now_ms(),
             },
+            choir_songs: default_choir_songs(),
+            choir_session: ChoirSyncSession::default(),
             state_sha256: String::new(),
             lan_running: false,
             lan_port: 18770,
@@ -193,7 +193,6 @@ The hour I first believed.".to_string(),
             if let Some(hp) = self.hash_path() {
                 if let Ok(expected) = fs::read_to_string(&hp) {
                     if !expected.trim().is_empty() && expected.trim() != computed {
-                        // Preserve damaged bytes as recovery backup
                         let backup = path.with_extension("json.corrupt-backup");
                         let _ = fs::write(backup, &bytes);
                         return;
@@ -202,9 +201,13 @@ The hour I first believed.".to_string(),
             }
             if let Ok(data) = serde_json::from_slice::<PersistedData>(&bytes) {
                 self.live.scale_percent = data.scale_percent.clamp(70, 160);
+                self.live.theme_id = data.theme_id;
                 self.service_order = data.service_order;
                 self.hymns = data.hymns;
                 self.sermon_note = data.sermon_note;
+                if !data.choir_songs.is_empty() {
+                    self.choir_songs = data.choir_songs;
+                }
                 self.state_sha256 = computed;
             }
         }
@@ -213,9 +216,11 @@ The hour I first believed.".to_string(),
     pub fn save_to_disk(&mut self) {
         let persisted = PersistedData {
             scale_percent: self.live.scale_percent,
+            theme_id: self.live.theme_id.clone(),
             service_order: self.service_order.clone(),
             hymns: self.hymns.clone(),
             sermon_note: self.sermon_note.clone(),
+            choir_songs: self.choir_songs.clone(),
         };
         if let Ok(bytes) = serde_json::to_vec_pretty(&persisted) {
             let digest = sha256_hex(&bytes);
@@ -278,20 +283,22 @@ The hour I first believed.".to_string(),
         self.live.updated_at_ms = now_ms();
     }
 
+    pub fn set_theme(&mut self, theme_id: String) {
+        self.live.theme_id = theme_id;
+        self.live.updated_at_ms = now_ms();
+        self.save_to_disk();
+    }
+
     pub fn set_scale_percent(&mut self, scale: u32) {
         let clamped = scale.clamp(70, 160);
         self.live.scale_percent = clamped;
         if let Some(ref mut p) = self.preview {
             p.pages = paginate_text(&p.raw_body, clamped);
-            if p.current_page >= p.pages.len() {
-                p.current_page = p.pages.len().saturating_sub(1);
-            }
+            if p.current_page >= p.pages.len() { p.current_page = p.pages.len().saturating_sub(1); }
         }
         if let Some(ref mut l) = self.live.slide {
             l.pages = paginate_text(&l.raw_body, clamped);
-            if l.current_page >= l.pages.len() {
-                l.current_page = l.pages.len().saturating_sub(1);
-            }
+            if l.current_page >= l.pages.len() { l.current_page = l.pages.len().saturating_sub(1); }
         }
         self.live.updated_at_ms = now_ms();
         self.save_to_disk();
@@ -299,29 +306,38 @@ The hour I first believed.".to_string(),
 
     pub fn step_live_page(&mut self, delta: i32) {
         if let Some(ref mut slide) = self.live.slide {
-            if slide.pages.is_empty() {
-                return;
-            }
-            let next = (slide.current_page as i32 + delta)
-                .clamp(0, (slide.pages.len() - 1) as i32) as usize;
+            if slide.pages.is_empty() { return; }
+            let next = (slide.current_page as i32 + delta).clamp(0, (slide.pages.len() - 1) as i32) as usize;
             slide.current_page = next;
             self.live.updated_at_ms = now_ms();
         }
     }
 
-    pub fn toggle_blackout(&mut self) {
-        self.live.status = match self.live.status {
-            OutputStatus::Live => OutputStatus::Blackout,
-            OutputStatus::Blackout => {
+    pub fn set_output_mode(&mut self, mode: &str) {
+        self.live.status = match mode.to_uppercase().as_str() {
+            "BLACKOUT" => OutputStatus::Blackout,
+            "LOGO" => OutputStatus::Logo,
+            "LIVE" => {
                 if self.live.slide.is_some() {
+                    OutputStatus::Live
+                } else if let Some(pv) = self.preview.clone() {
+                    self.live.slide = Some(pv);
                     OutputStatus::Live
                 } else {
                     OutputStatus::Standby
                 }
             }
-            OutputStatus::Standby => OutputStatus::Blackout,
+            _ => OutputStatus::Standby,
         };
         self.live.updated_at_ms = now_ms();
+    }
+
+    pub fn toggle_blackout(&mut self) {
+        if self.live.status == OutputStatus::Blackout {
+            self.set_output_mode("LIVE");
+        } else {
+            self.set_output_mode("BLACKOUT");
+        }
     }
 
     pub fn clear_live(&mut self) {
@@ -331,9 +347,8 @@ The hour I first believed.".to_string(),
     }
 
     pub fn add_service_item(&mut self, kind: String, title: String, subtitle: String, body: String) {
-        let id = format!("svc-{}", now_ms());
         self.service_order.push(ServiceItem {
-            id,
+            id: format!("svc-{}", now_ms()),
             kind,
             title,
             subtitle,
@@ -359,22 +374,13 @@ The hour I first believed.".to_string(),
     }
 
     pub fn upsert_hymn(&mut self, id: String, title: String, author: String, body: String) {
-        let clean_id = if id.trim().is_empty() {
-            format!("hymn-{}", now_ms())
-        } else {
-            id
-        };
+        let clean_id = if id.trim().is_empty() { format!("hymn-{}", now_ms()) } else { id };
         if let Some(existing) = self.hymns.iter_mut().find(|h| h.id == clean_id) {
             existing.title = title;
             existing.author = author;
             existing.body = body;
         } else {
-            self.hymns.push(HymnItem {
-                id: clean_id,
-                title,
-                author,
-                body,
-            });
+            self.hymns.push(HymnItem { id: clean_id, title, author, body });
         }
         self.save_to_disk();
     }
@@ -396,12 +402,54 @@ The hour I first believed.".to_string(),
     }
 
     pub fn save_sermon_note(&mut self, title: String, body: String) {
-        // Strictly private: never touches self.live
-        self.sermon_note = SermonNote {
-            title,
-            body,
-            updated_at_ms: now_ms(),
-        };
+        self.sermon_note = SermonNote { title, body, updated_at_ms: now_ms() };
+        self.save_to_disk();
+    }
+
+    // ChoirSync Song & Vocal Part Management
+    pub fn upsert_choir_song(&mut self, id: String, title: String, key_signature: String, bpm: u32, youtube_ref_url: String) -> String {
+        let clean_id = if id.trim().is_empty() { format!("cs-{}", now_ms()) } else { id };
+        if let Some(existing) = self.choir_songs.iter_mut().find(|s| s.id == clean_id) {
+            existing.title = title;
+            existing.key_signature = key_signature;
+            existing.bpm = bpm;
+            existing.youtube_ref_url = youtube_ref_url;
+        } else {
+            self.choir_songs.push(ChoirSong {
+                id: clean_id.clone(),
+                title,
+                key_signature,
+                bpm,
+                youtube_ref_url,
+                tracks: Vec::new(),
+            });
+        }
+        self.save_to_disk();
+        clean_id
+    }
+
+    pub fn add_choir_track(&mut self, song_id: &str, role: String, label: String, local_path: String, source_url: String) {
+        if let Some(song) = self.choir_songs.iter_mut().find(|s| s.id == song_id) {
+            song.tracks.push(ChoirTrack {
+                id: format!("trk-{}", now_ms()),
+                role,
+                label,
+                local_path,
+                source_url,
+            });
+            self.save_to_disk();
+        }
+    }
+
+    pub fn remove_choir_track(&mut self, song_id: &str, track_id: &str) {
+        if let Some(song) = self.choir_songs.iter_mut().find(|s| s.id == song_id) {
+            song.tracks.retain(|t| t.id != track_id);
+            self.save_to_disk();
+        }
+    }
+
+    pub fn remove_choir_song(&mut self, song_id: &str) {
+        self.choir_songs.retain(|s| s.id != song_id);
         self.save_to_disk();
     }
 
@@ -417,6 +465,8 @@ The hour I first believed.".to_string(),
             service_order: self.service_order.clone(),
             hymns: self.hymns.clone(),
             sermon_note: self.sermon_note.clone(),
+            choir_songs: self.choir_songs.clone(),
+            choir_session: self.choir_session.clone(),
             can_undo_hymn: self.removed_hymn_undo.is_some(),
             state_sha256: self.state_sha256.clone(),
             lan_running: self.lan_running,

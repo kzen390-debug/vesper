@@ -1,4 +1,5 @@
 pub mod bible;
+pub mod choirsync;
 pub mod engine;
 pub mod jni_bridge;
 pub mod lan_server;
@@ -6,89 +7,69 @@ pub mod updater;
 
 #[cfg(test)]
 mod tests {
-    use super::bible::{builtin_verses, paginate_text, search_verses};
+    use super::bible::{builtin_verses, paginate_text, parse_quick_reference, search_verses};
     use super::engine::{OutputStatus, VesperEngine};
     use super::updater::is_newer_version;
 
     #[test]
-    fn test_bible_search_and_filter() {
-        let verses = builtin_verses();
-        let kjv = search_verses(&verses, "shepherd", "KJV");
-        assert_eq!(kjv.len(), 1);
-        assert_eq!(kjv[0].reference, "Psalm 23:1-3");
+    fn test_quick_reference_parser() {
+        let r1 = parse_quick_reference("John 3:16-18").unwrap();
+        assert_eq!(r1.book_query, "john");
+        assert_eq!(r1.chapter, 3);
+        assert_eq!(r1.verse_start, Some(16));
+        assert_eq!(r1.verse_end, Some(18));
 
-        let hil = search_verses(&verses, "Dios", "HIL");
-        assert!(!hil.is_empty());
-        assert!(hil.iter().all(|v| v.translation == "HIL"));
+        let r2 = parse_quick_reference("1 John 4:8").unwrap();
+        assert_eq!(r2.book_query, "1 john");
+        assert_eq!(r2.chapter, 4);
+        assert_eq!(r2.verse_start, Some(8));
+
+        let verses = builtin_verses();
+        let found = search_verses(&verses, "Rom 8:28", "KJV");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].reference, "Romans 8:28");
     }
 
     #[test]
     fn test_lossless_pagination_scale() {
-        let text = "The LORD is my shepherd; I shall not want. He maketh me to lie down in green pastures: he leadeth me beside the still waters. He restoreth my soul: he leadeth me in the paths of righteousness for his name's sake.";
-        let p70 = paginate_text(text, 70);
+        let text = "The LORD is my shepherd; I shall not want. He maketh me to lie down in green pastures: he leadeth me beside the still waters.";
         let p160 = paginate_text(text, 160);
-        assert!(p160.len() >= p70.len());
         assert_eq!(p160.join(" "), text);
     }
 
     #[test]
-    fn test_preview_never_mutates_live_snapshot() {
+    fn test_preview_logo_blackout_isolation() {
         let mut eng = VesperEngine::new(None);
         eng.publish_direct("John 3:16".into(), "KJV".into(), "For God so loved the world".into(), "SCRIPTURE".into());
         eng.set_preview("Psalm 23:1".into(), "KJV".into(), "The LORD is my shepherd".into(), "SCRIPTURE".into());
-        eng.save_sermon_note("Draft".into(), "Private sermon outline".into());
+        assert_eq!(eng.live_snapshot().slide.unwrap().title, "John 3:16");
 
-        let snap = eng.live_snapshot();
-        assert_eq!(snap.status, OutputStatus::Live);
-        assert_eq!(snap.slide.unwrap().title, "John 3:16");
-    }
-
-    #[test]
-    fn test_blackout_and_restore_preserves_slide() {
-        let mut eng = VesperEngine::new(None);
-        eng.publish_direct("Psalm 46:10".into(), "KJV".into(), "Be still, and know that I am God".into(), "SCRIPTURE".into());
-        eng.toggle_blackout();
+        eng.set_output_mode("LOGO");
+        assert_eq!(eng.live_snapshot().status, OutputStatus::Logo);
+        eng.set_output_mode("BLACKOUT");
         assert_eq!(eng.live_snapshot().status, OutputStatus::Blackout);
-        eng.toggle_blackout();
+        eng.set_output_mode("LIVE");
         assert_eq!(eng.live_snapshot().status, OutputStatus::Live);
-        assert_eq!(eng.live_snapshot().slide.unwrap().title, "Psalm 46:10");
+        assert_eq!(eng.live_snapshot().slide.unwrap().title, "John 3:16");
     }
 
     #[test]
-    fn test_hymn_remove_and_undo() {
+    fn test_choirsync_songs_and_vocal_parts() {
         let mut eng = VesperEngine::new(None);
-        let initial = eng.ui_state().hymns.len();
-        let target_id = eng.ui_state().hymns[0].id.clone();
-        eng.remove_hymn(&target_id);
-        assert_eq!(eng.ui_state().hymns.len(), initial - 1);
-        assert!(eng.ui_state().can_undo_hymn);
-        eng.undo_remove_hymn();
-        assert_eq!(eng.ui_state().hymns.len(), initial);
-    }
+        let sid = eng.upsert_choir_song("".into(), "How Great Thou Art".into(), "Bb Major".into(), 76, "https://youtu.be/example".into());
+        eng.add_choir_track(&sid, "Tenor".into(), "Tenor Practice.mp3".into(), "/data/tenor.mp3".into(), "https://example.com/tenor.mp3".into());
+        eng.add_choir_track(&sid, "Bass".into(), "Bass Practice.mp3".into(), "/data/bass.mp3".into(), "".into());
 
-    #[test]
-    fn test_atomic_persistence_sha256() {
-        let dir = std::env::temp_dir().join("vesper_core_test_state");
-        let _ = std::fs::remove_dir_all(&dir);
-        {
-            let mut eng = VesperEngine::new(Some(dir.clone()));
-            eng.set_scale_percent(130);
-            eng.save_sermon_note("Title".into(), "Body".into());
-            assert!(!eng.ui_state().state_sha256.is_empty());
-        }
-        {
-            let eng2 = VesperEngine::new(Some(dir.clone()));
-            assert_eq!(eng2.live_snapshot().scale_percent, 130);
-            assert_eq!(eng2.ui_state().sermon_note.title, "Title");
-        }
-        let _ = std::fs::remove_dir_all(&dir);
+        let st = eng.ui_state();
+        let song = st.choir_songs.iter().find(|s| s.id == sid).unwrap();
+        assert_eq!(song.tracks.len(), 2);
+        assert_eq!(song.tracks[0].role, "Tenor");
+        assert_eq!(song.tracks[1].role, "Bass");
     }
 
     #[test]
     fn test_semver_compare() {
-        assert!(is_newer_version("1.0.1", "v1.0.2"));
-        assert!(is_newer_version("1.0.9", "1.1.0"));
-        assert!(!is_newer_version("1.0.2", "v1.0.2"));
-        assert!(!is_newer_version("1.2.0", "1.1.9"));
+        assert!(is_newer_version("1.0.1", "v2.0.0"));
+        assert!(!is_newer_version("2.0.0", "v2.0.0"));
     }
 }

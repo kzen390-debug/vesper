@@ -1,0 +1,126 @@
+package com.vesperworship.app.choirsync
+
+import android.content.Context
+import android.media.MediaPlayer
+import android.net.Uri
+import android.provider.OpenableColumns
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+
+object VesperAudioManager {
+    private var player: MediaPlayer? = null
+    private var currentPath: String? = null
+
+    fun isYouTubeUrl(url: String): Boolean {
+        val lower = url.trim().lowercase()
+        return lower.contains("youtube.com/") || lower.contains("youtu.be/")
+    }
+
+    suspend fun importLocalAudio(context: Context, uri: Uri, role: String): Result<Pair<String, String>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val displayName = resolveDisplayName(context, uri) ?: "${role.lowercase().replace(" ", "_")}.mp3"
+                val dir = File(context.filesDir, "choirsync_audio").apply { mkdirs() }
+                val safeName = "${System.currentTimeMillis()}_${displayName.replace(Regex("[^A-Za-z0-9._-]"), "_")}"
+                val outFile = File(dir, safeName)
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(outFile).use { output -> input.copyTo(output) }
+                } ?: error("Unable to read selected audio file")
+                displayName to outFile.absolutePath
+            }
+        }
+
+    suspend fun downloadDirectAudioUrl(
+        context: Context,
+        urlString: String,
+        role: String,
+        onProgress: (Float) -> Unit
+    ): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(!isYouTubeUrl(urlString)) {
+                "Direct YouTube downloading is restricted. Attach the YouTube link as a Reference URL and import a direct audio URL (.mp3/.m4a/.wav) or local file for offline sync."
+            }
+            val url = URL(urlString.trim())
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                setRequestProperty("User-Agent", "Vesper-ChoirSync/2.0")
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) error("Server returned HTTP $code")
+            val total = conn.contentLengthLong.coerceAtLeast(1L)
+            val rawName = url.path.substringAfterLast('/').ifBlank { "${role.lowercase()}_track.mp3" }
+            val dir = File(context.filesDir, "choirsync_audio").apply { mkdirs() }
+            val outFile = File(dir, "${System.currentTimeMillis()}_${rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")}")
+
+            conn.inputStream.use { input ->
+                FileOutputStream(outFile).use { output ->
+                    val buf = ByteArray(16 * 1024)
+                    var read = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        output.write(buf, 0, n)
+                        read += n
+                        onProgress((read.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                    }
+                }
+            }
+            conn.disconnect()
+            rawName to outFile.absolutePath
+        }
+    }
+
+    fun playTrack(localPath: String, onCompletion: () -> Unit): Boolean {
+        return runCatching {
+            stop()
+            val mp = MediaPlayer().apply {
+                setDataSource(localPath)
+                setOnCompletionListener { onCompletion() }
+                prepare()
+                start()
+            }
+            player = mp
+            currentPath = localPath
+            true
+        }.getOrDefault(false)
+    }
+
+    fun togglePause(): Boolean {
+        val mp = player ?: return false
+        return if (mp.isPlaying) {
+            mp.pause()
+            false
+        } else {
+            mp.start()
+            true
+        }
+    }
+
+    fun stop() {
+        runCatching {
+            player?.stop()
+            player?.release()
+        }
+        player = null
+        currentPath = null
+    }
+
+    fun currentPositionMs(): Int = runCatching { player?.currentPosition ?: 0 }.getOrDefault(0)
+    fun durationMs(): Int = runCatching { player?.duration ?: 0 }.getOrDefault(0)
+    fun seekTo(ms: Int) { runCatching { player?.seekTo(ms) } }
+    fun isPlaying(): Boolean = runCatching { player?.isPlaying == true }.getOrDefault(false)
+
+    private fun resolveDisplayName(context: Context, uri: Uri): String? {
+        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && cursor.moveToFirst()) return cursor.getString(idx)
+        }
+        return null
+    }
+}
