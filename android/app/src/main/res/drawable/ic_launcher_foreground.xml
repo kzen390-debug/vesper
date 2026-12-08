@@ -1,32 +1,59 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Main Left White-to-Ice Stroke -->
+    <path android:pathData="M24.2,33.1 L36.1,33.1 L60.1,69.6 L54.2,78.4 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="32"
+                android:startY="33"
+                android:endX="56"
+                android:endY="78"
+                android:type="linear">
+                <item android:color="#FFFFFFFF" android:offset="0.0" />
+                <item android:color="#FFE6EEFC" android:offset="0.62" />
+                <item android:color="#FFB8CCF0" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Top-Center White Facet -->
     <path
-        android:fillColor="#00000000"
-        android:strokeColor="#D4A359"
-        android:strokeWidth="4.0"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M29,67 C37,62 46,62 54,67 C62,62 71,62 79,67 L79,45 C71,40 62,40 54,45 C46,40 37,40 29,45 Z" />
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M61.4,33.1 L73.3,33.1 L67.3,41.9 L55.6,41.9 Z" />
+    <!-- Mid-Center White Facet -->
     <path
-        android:fillColor="#00000000"
-        android:strokeColor="#F5F2EB"
-        android:strokeWidth="2.8"
-        android:strokeLineCap="round"
-        android:pathData="M54,45 L54,67" />
-    <path
-        android:fillColor="#00000000"
-        android:strokeColor="#3B82F6"
-        android:strokeWidth="3.0"
-        android:strokeLineCap="round"
-        android:pathData="M42,35 C47,30 61,30 66,35" />
-    <path
-        android:fillColor="#00000000"
-        android:strokeColor="#D4A359"
-        android:strokeWidth="2.2"
-        android:strokeLineCap="round"
-        android:pathData="M35,28 C45,21 63,21 73,28" />
+        android:fillColor="#FFF2F6FF"
+        android:pathData="M55.6,41.9 L61.4,50.7 L56.9,57.3 L51.1,48.5 Z" />
+    <!-- Upper-Right Cobalt Facet -->
+    <path android:pathData="M73.3,33.1 L85.0,33.1 L73.3,50.7 L61.4,50.7 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="79"
+                android:startY="33"
+                android:endX="67"
+                android:endY="51"
+                android:type="linear">
+                <item android:color="#FF3B82F6" android:offset="0.0" />
+                <item android:color="#FF2563EB" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Lower-Right Cobalt Facet -->
+    <path android:pathData="M61.4,50.7 L67.3,59.8 L60.1,69.6 L54.2,61.0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="65"
+                android:startY="51"
+                android:endX="57"
+                android:endY="70"
+                android:type="linear">
+                <item android:color="#FF2B6DE8" android:offset="0.0" />
+                <item android:color="#FF1A4EC7" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
 </vector>

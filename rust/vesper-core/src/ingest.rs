@@ -141,6 +141,17 @@ fn build_http_client(timeout_secs: u64) -> Result<reqwest::Client, IngestError> 
         .map_err(|e| IngestError::Network(format!("{:?}", e)))
 }
 
+fn build_download_client() -> Result<reqwest::Client, IngestError> {
+    reqwest::Client::builder()
+        .use_rustls_tls()
+        .tls_built_in_webpki_certs(true)
+        .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(30))
+        .user_agent(VESPER_USER_AGENT)
+        .build()
+        .map_err(|e| IngestError::Network(format!("{:?}", e)))
+}
+
 fn has_valid_http_url(u: &str) -> bool {
     let t = u.trim();
     t.starts_with("https://") || t.starts_with("http://")
@@ -733,6 +744,266 @@ fn unique_part_name() -> String {
     format!("{:x}.part", nanos)
 }
 
+enum DownloadOutcome {
+    Ok { sha256: String },
+    Forbidden(u16),
+    Err(IngestError),
+}
+
+async fn download_to_part(
+    client: &reqwest::Client,
+    url: &str,
+    ua: &str,
+    expected_size: Option<u64>,
+    part_path: &Path,
+    progress_tx: &Option<mpsc::Sender<IngestProgress>>,
+    cancel: &AtomicBool,
+) -> DownloadOutcome {
+    const CHUNK_SIZE: u64 = 512 * 1024;
+
+    if let Err(e) = check_cancel(cancel, part_path).await {
+        return DownloadOutcome::Err(e);
+    }
+
+    let mut file = match OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(part_path)
+        .await
+    {
+        Ok(f) => f,
+        Err(e) => return DownloadOutcome::Err(IngestError::Io(e.to_string())),
+    };
+
+    let mut hasher = Sha256::new();
+    let mut downloaded: u64 = 0;
+
+    // Use bounded 512KB Range chunks when total size is known and > 512KB (bypasses CDN throttling & recovers on 4G drops).
+    if let Some(total) = expected_size.filter(|&sz| sz > CHUNK_SIZE) {
+        while downloaded < total {
+            if let Err(e) = check_cancel(cancel, part_path).await {
+                return DownloadOutcome::Err(e);
+            }
+            let end = (downloaded + CHUNK_SIZE - 1).min(total - 1);
+            let range_hdr = format!("bytes={}-{}", downloaded, end);
+
+            let mut chunk_ok = false;
+            let mut last_err: Option<IngestError> = None;
+
+            for attempt in 0..3u8 {
+                if let Err(e) = check_cancel(cancel, part_path).await {
+                    return DownloadOutcome::Err(e);
+                }
+                let resp_res = client
+                    .get(url.trim())
+                    .header(USER_AGENT, ua)
+                    .header(RANGE, &range_hdr)
+                    .send()
+                    .await;
+
+                let mut resp = match resp_res {
+                    Ok(r) => r,
+                    Err(e) => {
+                        let detail = if e.is_builder() { format!("{:?}", e) } else { e.to_string() };
+                        last_err = Some(IngestError::Network(detail));
+                        if attempt < 2 {
+                            tokio::time::sleep(Duration::from_millis(400)).await;
+                            continue;
+                        }
+                        break;
+                    }
+                };
+
+                let status = resp.status();
+                if status.as_u16() == 403 || status.as_u16() == 410 {
+                    drop(file);
+                    let _ = fs::remove_file(part_path).await;
+                    return DownloadOutcome::Forbidden(status.as_u16());
+                }
+                if !status.is_success() {
+                    last_err = Some(IngestError::Network(format!("Download returned HTTP {}", status)));
+                    if attempt < 2 && status.is_server_error() {
+                        tokio::time::sleep(Duration::from_millis(400)).await;
+                        continue;
+                    }
+                    break;
+                }
+
+                // If server ignored Range on first request (200 OK), stream the whole response directly.
+                if status.as_u16() == 200 && downloaded == 0 {
+                    let mut stream_err = None;
+                    loop {
+                        if let Err(e) = check_cancel(cancel, part_path).await {
+                            return DownloadOutcome::Err(e);
+                        }
+                        match resp.chunk().await {
+                            Ok(Some(c)) => {
+                                if let Err(e) = file.write_all(&c).await {
+                                    drop(file);
+                                    let _ = fs::remove_file(part_path).await;
+                                    return DownloadOutcome::Err(IngestError::Io(e.to_string()));
+                                }
+                                hasher.update(&c);
+                                downloaded += c.len() as u64;
+                                if let Some(ref tx) = progress_tx {
+                                    let _ = tx.try_send(IngestProgress {
+                                        stage: "Downloading".into(),
+                                        bytes_done: downloaded,
+                                        bytes_total: Some(total),
+                                    });
+                                }
+                            }
+                            Ok(None) => break,
+                            Err(e) => {
+                                stream_err = Some(IngestError::Network(e.to_string()));
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(e) = stream_err {
+                        drop(file);
+                        let _ = fs::remove_file(part_path).await;
+                        return DownloadOutcome::Err(e);
+                    }
+                    chunk_ok = true;
+                    downloaded = total;
+                    break;
+                }
+
+                // Buffer this 512KB window before committing to file/hasher so a mid-chunk retry is atomic.
+                let mut window_buf: Vec<u8> = Vec::with_capacity((end - downloaded + 1) as usize);
+                let mut read_failed: Option<String> = None;
+                loop {
+                    if let Err(e) = check_cancel(cancel, part_path).await {
+                        return DownloadOutcome::Err(e);
+                    }
+                    match resp.chunk().await {
+                        Ok(Some(c)) => {
+                            window_buf.extend_from_slice(&c);
+                            if let Some(ref tx) = progress_tx {
+                                let _ = tx.try_send(IngestProgress {
+                                    stage: "Downloading".into(),
+                                    bytes_done: downloaded + window_buf.len() as u64,
+                                    bytes_total: Some(total),
+                                });
+                            }
+                        }
+                        Ok(None) => break,
+                        Err(e) => {
+                            read_failed = Some(e.to_string());
+                            break;
+                        }
+                    }
+                }
+
+                if let Some(err_msg) = read_failed {
+                    last_err = Some(IngestError::Network(err_msg));
+                    if attempt < 2 {
+                        tokio::time::sleep(Duration::from_millis(400)).await;
+                        continue;
+                    }
+                    break;
+                }
+                if window_buf.is_empty() {
+                    last_err = Some(IngestError::Network("Empty response chunk from server".into()));
+                    break;
+                }
+
+                if let Err(e) = file.write_all(&window_buf).await {
+                    drop(file);
+                    let _ = fs::remove_file(part_path).await;
+                    return DownloadOutcome::Err(IngestError::Io(e.to_string()));
+                }
+                hasher.update(&window_buf);
+                downloaded += window_buf.len() as u64;
+                if let Some(ref tx) = progress_tx {
+                    let _ = tx.try_send(IngestProgress {
+                        stage: "Downloading".into(),
+                        bytes_done: downloaded,
+                        bytes_total: Some(total),
+                    });
+                }
+                chunk_ok = true;
+                break;
+            }
+
+            if !chunk_ok {
+                drop(file);
+                let _ = fs::remove_file(part_path).await;
+                return DownloadOutcome::Err(
+                    last_err.unwrap_or_else(|| IngestError::Network("Chunked download failed".into())),
+                );
+            }
+        }
+    } else {
+        let resp = match client.get(url.trim()).header(USER_AGENT, ua).send().await {
+            Ok(r) => r,
+            Err(e) => {
+                drop(file);
+                let _ = fs::remove_file(part_path).await;
+                let detail = if e.is_builder() { format!("{:?}", e) } else { e.to_string() };
+                return DownloadOutcome::Err(IngestError::Network(detail));
+            }
+        };
+        let status = resp.status();
+        if status.as_u16() == 403 || status.as_u16() == 410 {
+            drop(file);
+            let _ = fs::remove_file(part_path).await;
+            return DownloadOutcome::Forbidden(status.as_u16());
+        }
+        if !status.is_success() {
+            drop(file);
+            let _ = fs::remove_file(part_path).await;
+            return DownloadOutcome::Err(IngestError::Network(format!(
+                "Download returned HTTP {}",
+                status
+            )));
+        }
+        let total_bytes = resp.content_length().or(expected_size);
+        let mut resp = resp;
+        loop {
+            if let Err(e) = check_cancel(cancel, part_path).await {
+                return DownloadOutcome::Err(e);
+            }
+            match resp.chunk().await {
+                Ok(Some(chunk)) => {
+                    if let Err(e) = file.write_all(&chunk).await {
+                        drop(file);
+                        let _ = fs::remove_file(part_path).await;
+                        return DownloadOutcome::Err(IngestError::Io(e.to_string()));
+                    }
+                    hasher.update(&chunk);
+                    downloaded += chunk.len() as u64;
+                    if let Some(ref tx) = progress_tx {
+                        let _ = tx.try_send(IngestProgress {
+                            stage: "Downloading".into(),
+                            bytes_done: downloaded,
+                            bytes_total: total_bytes,
+                        });
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    drop(file);
+                    let _ = fs::remove_file(part_path).await;
+                    return DownloadOutcome::Err(IngestError::Network(e.to_string()));
+                }
+            }
+        }
+    }
+
+    if let Err(e) = file.sync_all().await {
+        drop(file);
+        let _ = fs::remove_file(part_path).await;
+        return DownloadOutcome::Err(IngestError::Io(e.to_string()));
+    }
+    drop(file);
+
+    let sha256: String = hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect();
+    DownloadOutcome::Ok { sha256 }
+}
+
 pub async fn ingest(
     source: IngestSource,
     _song_id: &str,
@@ -755,18 +1026,18 @@ pub async fn ingest(
         });
     }
 
-    let client = build_http_client(60)?;
+    let client = build_download_client()?;
     let part_path: PathBuf = incoming_dir.join(unique_part_name());
     check_cancel(&cancel, &part_path).await?;
 
-    let (resolved, source_label, mut resp) = match &source {
+    let (resolved, source_label, sha256) = match &source {
         IngestSource::YouTube(raw_url) => {
             let vid = normalize_youtube_id(raw_url)?;
             let label = format!("YouTube ({})", vid);
             let mut next_idx: usize = 0;
             let mut use_cache = true;
             let mut last_err: Option<IngestError> = None;
-            let mut winner: Option<(Resolved, reqwest::Response)> = None;
+            let mut completed: Option<(Resolved, String)> = None;
 
             while next_idx < yt_resolver.resolver_count() {
                 check_cancel(&cancel, &part_path).await?;
@@ -780,47 +1051,37 @@ pub async fn ingest(
                     }
                 };
                 let ua = cand.download_user_agent.as_deref().unwrap_or(VESPER_USER_AGENT);
-                let existing_len = fs::metadata(&part_path).await.map(|m| m.len()).unwrap_or(0);
-                let mut req = client.get(cand.audio_url.trim()).header(USER_AGENT, ua);
-                if existing_len > 0 {
-                    req = req.header(RANGE, format!("bytes={}-", existing_len));
-                }
-                match req.send().await {
-                    Ok(r) if r.status().is_success() => {
-                        winner = Some((cand, r));
+                match download_to_part(
+                    &client,
+                    &cand.audio_url,
+                    ua,
+                    cand.size,
+                    &part_path,
+                    &progress_tx,
+                    &cancel,
+                )
+                .await
+                {
+                    DownloadOutcome::Ok { sha256 } => {
+                        completed = Some((cand, sha256));
                         break;
                     }
-                    Ok(r) if r.status().as_u16() == 403 || r.status().as_u16() == 410 => {
+                    DownloadOutcome::Forbidden(code) => {
                         yt_resolver.invalidate(&vid);
-                        last_err = Some(IngestError::Network(format!(
-                            "Download returned HTTP {}",
-                            r.status()
-                        )));
+                        last_err = Some(IngestError::Network(format!("Download returned HTTP {}", code)));
                         next_idx = won_idx + 1;
                         use_cache = false;
                         continue;
                     }
-                    Ok(r) => {
+                    DownloadOutcome::Err(e) => {
                         let _ = fs::remove_file(&part_path).await;
-                        return Err(IngestError::Network(format!(
-                            "Download returned HTTP {}",
-                            r.status()
-                        )));
-                    }
-                    Err(e) => {
-                        let _ = fs::remove_file(&part_path).await;
-                        let detail = if e.is_builder() {
-                            format!("{:?}", e)
-                        } else {
-                            e.to_string()
-                        };
-                        return Err(IngestError::Network(detail));
+                        return Err(e);
                     }
                 }
             }
 
-            match winner {
-                Some((r, resp)) => (r, label, resp),
+            match completed {
+                Some((r, sha)) => (r, label, sha),
                 None => {
                     let _ = fs::remove_file(&part_path).await;
                     return Err(last_err.unwrap_or_else(|| {
@@ -846,79 +1107,35 @@ pub async fn ingest(
                 size: None,
                 download_user_agent: None,
             };
-            let existing_len = fs::metadata(&part_path).await.map(|m| m.len()).unwrap_or(0);
-            let mut req = client.get(r.audio_url.trim()).header(USER_AGENT, VESPER_USER_AGENT);
-            if existing_len > 0 {
-                req = req.header(RANGE, format!("bytes={}-", existing_len));
-            }
-            let resp = match req.send().await {
-                Ok(resp) => resp,
-                Err(e) => {
+            match download_to_part(
+                &client,
+                &r.audio_url,
+                VESPER_USER_AGENT,
+                r.size,
+                &part_path,
+                &progress_tx,
+                &cancel,
+            )
+            .await
+            {
+                DownloadOutcome::Ok { sha256 } => (r, "Direct URL".to_string(), sha256),
+                DownloadOutcome::Forbidden(code) => {
                     let _ = fs::remove_file(&part_path).await;
-                    return Err(IngestError::Network(e.to_string()));
+                    return Err(IngestError::Network(format!("Download returned HTTP {}", code)));
                 }
-            };
-            if !resp.status().is_success() {
-                let code = resp.status();
-                let _ = fs::remove_file(&part_path).await;
-                return Err(IngestError::Network(format!("Download returned HTTP {}", code)));
+                DownloadOutcome::Err(e) => {
+                    let _ = fs::remove_file(&part_path).await;
+                    return Err(e);
+                }
             }
-            (r, "Direct URL".to_string(), resp)
         }
     };
-
-    let total_bytes = resp.content_length().or(resolved.size);
-    let mut file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(&part_path)
-        .await
-        .map_err(|e| IngestError::Io(e.to_string()))?;
-
-    let mut hasher = Sha256::new();
-    let mut downloaded: u64 = 0;
-
-    loop {
-        if let Err(e) = check_cancel(&cancel, &part_path).await {
-            return Err(e);
-        }
-        match resp.chunk().await {
-            Ok(Some(chunk)) => {
-                if let Err(e) = file.write_all(&chunk).await {
-                    let _ = fs::remove_file(&part_path).await;
-                    return Err(IngestError::Io(e.to_string()));
-                }
-                hasher.update(&chunk);
-                downloaded += chunk.len() as u64;
-                if let Some(ref tx) = progress_tx {
-                    let _ = tx.try_send(IngestProgress {
-                        stage: "Downloading".into(),
-                        bytes_done: downloaded,
-                        bytes_total: total_bytes,
-                    });
-                }
-            }
-            Ok(None) => break,
-            Err(e) => {
-                let _ = fs::remove_file(&part_path).await;
-                return Err(IngestError::Network(e.to_string()));
-            }
-        }
-    }
-
-    if let Err(e) = file.sync_all().await {
-        let _ = fs::remove_file(&part_path).await;
-        return Err(IngestError::Io(e.to_string()));
-    }
-    drop(file);
 
     if let Err(e) = probe_and_normalize_audio(&part_path) {
         let _ = fs::remove_file(&part_path).await;
         return Err(e);
     }
 
-    let sha256: String = hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect();
     let ext = ext_for_mime(&resolved.mime, &resolved.audio_url);
     let final_path = tracks_dir.join(format!("{}.{}", sha256, ext));
 
