@@ -128,7 +128,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 impl VesperEngine {
     pub fn new(data_dir: Option<PathBuf>) -> Self {
         let mut engine = Self {
-            data_dir,
+            data_dir: data_dir.clone(),
             manifest_rev: 1,
             verses: builtin_verses(),
             preview: None,
