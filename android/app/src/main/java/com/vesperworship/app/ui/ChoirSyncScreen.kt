@@ -810,7 +810,7 @@ fun ChoirSyncScreen(
                                                 Text("LYRICS", color = ChoirCobalt, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
                                                 Text(
                                                     if (cleanHostLyrics.isBlank()) "+ Add Lyrics" else "Edit",
-                                                    color = StageChampagne,
+                                                    color = ChoirCobalt,
                                                     fontSize = 11.5.sp,
                                                     fontWeight = FontWeight.SemiBold,
                                                     modifier = Modifier.clickable { lyricsEditorSong = song }
