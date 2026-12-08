@@ -27,7 +27,7 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setBackgroundColor(Color.parseColor("#0B0E11"))
-            setPadding(84, 64, 84, 64)
+            setPadding(84, 56, 84, 56)
         }
         logoView = ImageView(context).apply {
             setImageResource(R.mipmap.ic_launcher)
@@ -41,7 +41,7 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             gravity = Gravity.CENTER
             text = "VESPER"
-            setPadding(0, 0, 0, 28)
+            setPadding(0, 0, 0, 22)
         }
         bodyView = TextView(context).apply {
             setTextColor(Color.parseColor("#F5F2EB"))
@@ -52,10 +52,10 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
         }
         footerView = TextView(context).apply {
             setTextColor(Color.parseColor("#8D99A8"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.MONOSPACE
             gravity = Gravity.CENTER
-            setPadding(0, 36, 0, 0)
+            setPadding(0, 28, 0, 0)
             text = "STANDBY"
         }
         root.addView(logoView)
@@ -73,23 +73,75 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
         else -> Triple(Color.parseColor("#0B0E11"), Color.parseColor("#F5F2EB"), Color.parseColor("#D4A359"))
     }
 
-    fun render(status: String, themeId: String, title: String, subtitle: String, pageText: String, pageInfo: String, scalePercent: Int) {
+    private fun resolveTypeface(fontFamily: String, fontWeight: String): Typeface {
+        val base = when (fontFamily.lowercase()) {
+            "sans" -> Typeface.SANS_SERIF
+            "mono" -> Typeface.MONOSPACE
+            else -> Typeface.SERIF
+        }
+        val style = if (fontWeight.equals("bold", ignoreCase = true) || fontWeight.equals("medium", ignoreCase = true)) {
+            Typeface.BOLD
+        } else {
+            Typeface.NORMAL
+        }
+        return Typeface.create(base, style)
+    }
+
+    private fun resolveGravity(textAlign: String): Int = when (textAlign.lowercase()) {
+        "left" -> Gravity.START or Gravity.CENTER_VERTICAL
+        "right" -> Gravity.END or Gravity.CENTER_VERTICAL
+        else -> Gravity.CENTER
+    }
+
+    private fun computeAutoFitSp(text: String, baseSp: Float): Float {
+        val len = text.length
+        val lines = text.count { it == '\n' } + 1
+        val factor = when {
+            len > 360 || lines >= 8 -> 0.64f
+            len > 260 || lines >= 6 -> 0.76f
+            len > 170 || lines >= 5 -> 0.86f
+            else -> 1.0f
+        }
+        return (baseSp * factor).coerceIn(18f, 68f)
+    }
+
+    fun render(
+        status: String,
+        themeId: String,
+        title: String,
+        subtitle: String,
+        pageText: String,
+        pageInfo: String,
+        scalePercent: Int,
+        sourceKind: String = "SCRIPTURE",
+        currentPage: Int = 0,
+        fontFamily: String = "serif",
+        fontWeight: String = "normal",
+        textAlign: String = "center",
+        lineSpacingPct: Int = 135
+    ) {
         if (!::root.isInitialized) return
         val (bg, fg, acc) = themeColors(themeId)
+        val scale = scalePercent.coerceIn(70, 160) / 100f
+        val lineMult = lineSpacingPct.coerceIn(105, 190) / 100f
+
         when (status) {
             "BLACKOUT" -> {
                 logoView.visibility = View.GONE
+                titleView.visibility = View.GONE
                 root.setBackgroundColor(Color.BLACK)
-                titleView.text = ""
                 bodyView.text = ""
                 footerView.text = ""
             }
             "LOGO" -> {
                 logoView.visibility = View.VISIBLE
+                titleView.visibility = View.VISIBLE
                 root.setBackgroundColor(bg)
                 titleView.setTextColor(acc)
                 bodyView.setTextColor(fg)
                 titleView.text = "VESPER"
+                bodyView.gravity = Gravity.CENTER
+                bodyView.typeface = Typeface.SANS_SERIF
                 bodyView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
                 bodyView.text = "WORSHIP  •  REHEARSE  •  PRESENT"
                 footerView.text = ""
@@ -98,18 +150,42 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
                 logoView.visibility = View.GONE
                 root.setBackgroundColor(bg)
                 titleView.setTextColor(acc)
-                bodyView.setTextColor(fg)
-                titleView.text = if (subtitle.isNotBlank()) "$title  •  $subtitle" else title
-                bodyView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 36f * (scalePercent.coerceIn(70, 160) / 100f))
-                bodyView.text = pageText
+                bodyView.gravity = resolveGravity(textAlign)
+                bodyView.typeface = resolveTypeface(fontFamily, fontWeight)
+                bodyView.setLineSpacing(0f, lineMult)
+
+                val isHymn = sourceKind.equals("HYMN", ignoreCase = true)
+                val isTitleSlide = isHymn && currentPage == 0
+
+                if (isTitleSlide) {
+                    titleView.visibility = View.GONE
+                    bodyView.setTextColor(acc)
+                    bodyView.typeface = resolveTypeface(fontFamily, "bold")
+                    bodyView.setTextSize(TypedValue.COMPLEX_UNIT_SP, computeAutoFitSp(pageText, 48f * scale))
+                    bodyView.text = pageText
+                } else if (isHymn) {
+                    // Lyrics-only slide: hide repeated title header!
+                    titleView.visibility = View.GONE
+                    bodyView.setTextColor(fg)
+                    bodyView.setTextSize(TypedValue.COMPLEX_UNIT_SP, computeAutoFitSp(pageText, 38f * scale))
+                    bodyView.text = pageText
+                } else {
+                    titleView.visibility = View.VISIBLE
+                    titleView.text = if (subtitle.isNotBlank()) "$title  •  $subtitle" else title
+                    bodyView.setTextColor(fg)
+                    bodyView.setTextSize(TypedValue.COMPLEX_UNIT_SP, computeAutoFitSp(pageText, 35f * scale))
+                    bodyView.text = pageText
+                }
                 footerView.text = pageInfo
             }
             else -> {
                 logoView.visibility = View.VISIBLE
+                titleView.visibility = View.VISIBLE
                 root.setBackgroundColor(bg)
                 titleView.setTextColor(acc)
                 bodyView.setTextColor(fg)
                 titleView.text = "VESPER"
+                bodyView.gravity = Gravity.CENTER
                 bodyView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
                 bodyView.text = "Standby — Ready for projection"
                 footerView.text = "STANDBY"

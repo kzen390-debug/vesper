@@ -509,3 +509,39 @@ pub extern "system" fn Java_com_vesperworship_app_nativebridge_VesperNative_getI
         .unwrap_or_else(|| "{}".into());
     ret_str(&mut env, &json)
 }
+
+
+#[no_mangle]
+pub extern "system" fn Java_com_vesperworship_app_nativebridge_VesperNative_setPresentationStyle(
+    mut env: JNIEnv,
+    _c: JClass,
+    font_family: JString,
+    font_weight: JString,
+    text_align: JString,
+    line_spacing_pct: jint,
+) -> jstring {
+    let ff = jstr(&mut env, font_family);
+    let fw = jstr(&mut env, font_weight);
+    let ta = jstr(&mut env, text_align);
+    let json = with_engine(|e| {
+        e.set_presentation_style(ff, fw, ta, line_spacing_pct.max(105) as u32);
+        e.state_json()
+    });
+    ret_str(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_vesperworship_app_nativebridge_VesperNative_setChoirSongLyrics(
+    mut env: JNIEnv,
+    _c: JClass,
+    song_id: JString,
+    lyrics: JString,
+) -> jstring {
+    let sid = jstr(&mut env, song_id);
+    let lyr = jstr(&mut env, lyrics);
+    let json = with_engine(|e| {
+        e.set_choir_song_lyrics(&sid, lyr);
+        e.state_json()
+    });
+    ret_str(&mut env, &json)
+}

@@ -130,7 +130,13 @@ class MainActivity : ComponentActivity() {
             subtitle = slide?.subtitle.orEmpty(),
             pageText = pageText,
             pageInfo = pageInfo,
-            scalePercent = st.scalePercent
+            scalePercent = st.scalePercent,
+            sourceKind = slide?.sourceKind ?: "SCRIPTURE",
+            currentPage = slide?.currentPage ?: 0,
+            fontFamily = st.fontFamily,
+            fontWeight = st.fontWeight,
+            textAlign = st.textAlign,
+            lineSpacingPct = st.lineSpacingPct
         )
     }
 

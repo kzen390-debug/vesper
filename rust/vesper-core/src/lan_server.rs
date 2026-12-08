@@ -16,16 +16,17 @@ const RECEIVER_HTML: &str = r#"<!doctype html>
 <title>Vesper Audience Receiver</title>
 <style>
   html,body{margin:0;height:100%;background:#0B0E11;color:#F5F2EB;font-family:Georgia,serif;overflow:hidden;transition:background .25s}
-  .wrap{display:flex;flex-direction:column;justify-content:center;align-items:center;height:100%;padding:6vh 8vw;box-sizing:border-box;text-align:center;transition:opacity .2s}
+  .wrap{display:flex;flex-direction:column;justify-content:center;align-items:center;height:100%;width:100%;padding:6vh 7vw;box-sizing:border-box;text-align:center;transition:opacity .2s}
   .blackout{background:#000!important}
   .blackout .wrap{opacity:0}
-  .title{font-family:system-ui,sans-serif;color:#D4A359;letter-spacing:.12em;text-transform:uppercase;font-size:clamp(15px,2vw,26px);margin-bottom:24px}
-  .body{line-height:1.4;max-width:90vw;white-space:pre-line}
-  .badge{position:fixed;bottom:14px;right:18px;font-family:monospace;font-size:11px;color:#8D99A8;opacity:.6}
+  .title{font-family:system-ui,sans-serif;color:#D4A359;letter-spacing:.12em;text-transform:uppercase;font-size:clamp(14px,2.1vw,26px);margin-bottom:20px}
+  .body{max-width:88vw;width:100%;white-space:pre-line;word-wrap:break-word;overflow-wrap:break-word}
+  .title-slide{font-size:clamp(30px,5.2vw,72px);font-weight:700;letter-spacing:-.01em}
+  .badge{position:fixed;bottom:14px;right:18px;font-family:monospace;font-size:11px;color:#8D99A8;opacity:.55}
 </style>
 </head>
 <body>
-<div class="wrap">
+<div class="wrap" id="wrap">
   <div id="title" class="title">VESPER</div>
   <div id="body" class="body" style="font-size:38px">Word and worship, in sync.</div>
 </div>
@@ -38,11 +39,29 @@ const themes = {
   forest: ['#0D1F18','#F4F1E8','#C89B3C'],
   parchment: ['#F6F1E7','#16191D','#9E6F24']
 };
+const fonts = {
+  serif: 'Georgia, "Times New Roman", serif',
+  sans: 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
+  mono: 'ui-monospace, SFMono-Regular, Menlo, monospace'
+};
+const weights = { normal: '400', medium: '600', bold: '700' };
+
+function fitBody(el, basePx) {
+  let px = basePx;
+  el.style.fontSize = px + 'px';
+  const maxH = window.innerHeight * 0.78;
+  while (el.scrollHeight > maxH && px > 16) {
+    px = Math.max(16, Math.floor(px * 0.92));
+    el.style.fontSize = px + 'px';
+  }
+}
+
 async function poll(){
   try{
     const r = await fetch('/api/live.json',{cache:'no-store'});
     const d = await r.json();
     const b = document.body;
+    const w = document.getElementById('wrap');
     const t = document.getElementById('title');
     const c = document.getElementById('body');
     const badge = document.getElementById('badge');
@@ -53,31 +72,68 @@ async function poll(){
     } else if(d.status === 'LOGO'){
       b.classList.remove('blackout');
       b.style.background = bg; b.style.color = fg; t.style.color = acc;
+      t.style.display = 'block';
       t.textContent = 'VESPER';
+      c.className = 'body';
+      c.style.textAlign = 'center';
+      c.style.fontFamily = fonts.sans;
+      c.style.fontWeight = '400';
+      c.style.lineHeight = '1.35';
       c.style.fontSize = '26px';
       c.textContent = 'WORSHIP  •  REHEARSE  •  PRESENT';
       badge.textContent = 'LOGO';
     } else if(d.status === 'LIVE' && d.slide){
       b.classList.remove('blackout');
       b.style.background = bg; b.style.color = fg; t.style.color = acc;
-      const px = Math.round(44 * (d.scale_percent || 100) / 100);
-      c.style.fontSize = px + 'px';
+      const align = d.text_align || 'center';
+      w.style.textAlign = align;
+      c.style.textAlign = align;
+      c.style.fontFamily = fonts[d.font_family] || fonts.serif;
+      c.style.fontWeight = weights[d.font_weight] || '400';
+      c.style.lineHeight = ((d.line_spacing_pct || 135) / 100).toFixed(2);
+
       const page = (d.slide.pages && d.slide.pages[d.slide.current_page]) || '';
-      t.textContent = d.slide.title + (d.slide.subtitle ? '  •  ' + d.slide.subtitle : '');
-      c.textContent = page;
+      const isHymn = (d.slide.source_kind || '').toUpperCase() === 'HYMN';
+      const isTitleSlide = isHymn && d.slide.current_page === 0;
+
+      if (isTitleSlide) {
+        t.style.display = 'none';
+        c.className = 'body title-slide';
+        c.style.color = acc;
+        c.textContent = page;
+        fitBody(c, Math.round(56 * (d.scale_percent || 100) / 100));
+      } else if (isHymn) {
+        // Lyrics-only slide: no repeated title header!
+        t.style.display = 'none';
+        c.className = 'body';
+        c.style.color = fg;
+        c.textContent = page;
+        fitBody(c, Math.round(46 * (d.scale_percent || 100) / 100));
+      } else {
+        // Scripture slide
+        t.style.display = 'block';
+        t.textContent = d.slide.title + (d.slide.subtitle ? '  •  ' + d.slide.subtitle : '');
+        c.className = 'body';
+        c.style.color = fg;
+        c.textContent = page;
+        fitBody(c, Math.round(42 * (d.scale_percent || 100) / 100));
+      }
       const total = d.slide.pages ? d.slide.pages.length : 1;
       badge.textContent = 'LIVE ' + (d.slide.current_page + 1) + '/' + total;
     } else {
       b.classList.remove('blackout');
       b.style.background = bg; b.style.color = fg; t.style.color = acc;
+      t.style.display = 'block';
       t.textContent = 'VESPER';
+      c.className = 'body';
+      c.style.color = fg;
       c.style.fontSize = '30px';
       c.textContent = 'Standby — Ready for projection';
       badge.textContent = 'STANDBY';
     }
   }catch(e){}
 }
-setInterval(poll, 350);
+setInterval(poll, 300);
 poll();
 </script>
 </body>

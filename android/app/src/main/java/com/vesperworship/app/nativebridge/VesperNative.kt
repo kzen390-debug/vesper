@@ -14,6 +14,8 @@ object VesperNative {
     external fun setOutputMode(mode: String): String
     external fun setTheme(themeId: String): String
     external fun setScalePercent(scale: Int): String
+    external fun setPresentationStyle(fontFamily: String, fontWeight: String, textAlign: String, lineSpacingPct: Int): String
+    external fun setChoirSongLyrics(songId: String, lyrics: String): String
     external fun stepLivePage(delta: Int): String
     external fun clearLive(): String
     external fun addServiceItem(kind: String, title: String, subtitle: String, body: String): String

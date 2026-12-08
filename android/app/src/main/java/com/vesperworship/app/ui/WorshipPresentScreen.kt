@@ -26,6 +26,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import com.vesperworship.app.choirsync.OnlineSongResult
+import com.vesperworship.app.choirsync.OnlineSongsClient
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -77,6 +80,38 @@ fun WorshipPresentScreen(
     val haptic = LocalHapticFeedback.current
     var activeTab by remember(initialTab) { mutableIntStateOf(initialTab) } // 0=Bible, 1=Songs, 2=Service, 3=Themes, 4=Display
     var confirmExit by remember { mutableStateOf(false) }
+    var autoPlayEnabled by remember { mutableStateOf(false) }
+    var autoPlayIntervalSec by remember { mutableIntStateOf(8) }
+    var autoPlayLoop by remember { mutableStateOf(false) }
+    var manualStepNonce by remember { mutableIntStateOf(0) }
+
+    // Phase 8: Single-timer Automatic Song / Slide Presenter
+    LaunchedEffect(
+        autoPlayEnabled,
+        autoPlayIntervalSec,
+        autoPlayLoop,
+        state.liveStatus,
+        state.liveSlide?.title,
+        state.liveSlide?.currentPage,
+        state.liveSlide?.pages?.size,
+        manualStepNonce
+    ) {
+        if (!autoPlayEnabled) return@LaunchedEffect
+        val slide = state.liveSlide
+        if (state.liveStatus != "LIVE" || slide == null || slide.pages.size <= 1) {
+            autoPlayEnabled = false
+            return@LaunchedEffect
+        }
+        delay(autoPlayIntervalSec * 1000L)
+        if (!autoPlayEnabled) return@LaunchedEffect
+        if (slide.currentPage + 1 < slide.pages.size) {
+            onApplyJson(VesperNative.stepLivePage(1))
+        } else if (autoPlayLoop) {
+            onApplyJson(VesperNative.stepLivePage(-(slide.pages.size - 1)))
+        } else {
+            autoPlayEnabled = false
+        }
+    }
 
     val outputActive = state.liveStatus == "LIVE" || state.lanRunning
 
@@ -161,6 +196,7 @@ fun WorshipPresentScreen(
                             tint = if (slide != null && slide.currentPage > 0) TextPrimary else TextTertiary
                         ) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            manualStepNonce++
                             onApplyJson(VesperNative.stepLivePage(-1))
                         }
 
@@ -205,7 +241,90 @@ fun WorshipPresentScreen(
                             tint = if (slide != null && slide.currentPage + 1 < slide.pages.size) TextPrimary else TextTertiary
                         ) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            manualStepNonce++
                             onApplyJson(VesperNative.stepLivePage(1))
+                        }
+                    }
+
+                    // Phase 8: Compact Automatic Song / Slide Presenter Bar
+                    val liveSlide = state.liveSlide
+                    if (liveSlide != null && liveSlide.pages.size > 1 && state.liveStatus == "LIVE") {
+                        Spacer(Modifier.height(7.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xCC111620))
+                                .border(1.dp, if (autoPlayEnabled) StageChampagne.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (autoPlayEnabled) StageChampagne else Color(0xFF1C2331),
+                                modifier = Modifier.clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    autoPlayEnabled = !autoPlayEnabled
+                                }
+                            ) {
+                                Row(
+                                    Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        if (autoPlayEnabled) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                        contentDescription = "Auto Slide",
+                                        tint = if (autoPlayEnabled) Color(0xFF0A0D12) else StageChampagne,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        if (autoPlayEnabled) "Auto On" else "Auto",
+                                        color = if (autoPlayEnabled) Color(0xFF0A0D12) else TextPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                listOf(5, 8, 12, 18, 25).forEach { sec ->
+                                    val sel = autoPlayIntervalSec == sec
+                                    Surface(
+                                        shape = RoundedCornerShape(7.dp),
+                                        color = if (sel) StageChampagneFill else Color.Transparent,
+                                        border = BorderStroke(1.dp, if (sel) StageChampagne.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.10f)),
+                                        modifier = Modifier.clickable { autoPlayIntervalSec = sec }
+                                    ) {
+                                        Text(
+                                            "${sec}s",
+                                            color = if (sel) StageChampagne else TextSecondary,
+                                            fontSize = 10.5.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(7.dp),
+                                color = if (autoPlayLoop) StageChampagneFill else Color.Transparent,
+                                border = BorderStroke(1.dp, if (autoPlayLoop) StageChampagne.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.12f)),
+                                modifier = Modifier.clickable { autoPlayLoop = !autoPlayLoop }
+                            ) {
+                                Text(
+                                    "Loop",
+                                    color = if (autoPlayLoop) StageChampagne else TextTertiary,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -326,11 +445,49 @@ private fun StagePreviewCanvas(state: VesperUiState) {
     val slide = state.liveSlide
     val pageText = slide?.pages?.getOrNull(slide.currentPage).orEmpty()
     val shape = RoundedCornerShape(18.dp)
+    val fontFamily = when (state.fontFamily.lowercase()) {
+        "sans" -> FontFamily.SansSerif
+        "mono" -> FontFamily.Monospace
+        else -> FontFamily.Serif
+    }
+    val fontWeight = when (state.fontWeight.lowercase()) {
+        "bold" -> FontWeight.Bold
+        "medium" -> FontWeight.Medium
+        else -> FontWeight.Normal
+    }
+    val textAlign = when (state.textAlign.lowercase()) {
+        "left" -> TextAlign.Start
+        "right" -> TextAlign.End
+        else -> TextAlign.Center
+    }
+    val horizAlign = when (state.textAlign.lowercase()) {
+        "left" -> Alignment.Start
+        "right" -> Alignment.End
+        else -> Alignment.CenterHorizontally
+    }
+    val isSong = slide?.sourceKind.equals("HYMN", ignoreCase = true) || slide?.sourceKind.equals("SONG", ignoreCase = true)
+    val isSongTitleSlide = isSong && (slide?.currentPage ?: 0) == 0
+    val isSongLyricsSlide = isSong && (slide?.currentPage ?: 0) > 0
+
+    // Auto-fit font calculation matching HDMI VesperProjector & LAN Browser Receiver (zero clipping!)
+    val lineCount = pageText.lines().size.coerceAtLeast(1)
+    val charLen = pageText.length
+    val baseSp = when {
+        isSongTitleSlide -> 18f
+        charLen > 320 || lineCount > 8 -> 9.2f
+        charLen > 230 || lineCount > 6 -> 10.4f
+        charLen > 150 || lineCount > 5 -> 11.6f
+        charLen > 90 || lineCount > 4 -> 12.6f
+        else -> 13.8f
+    }
+    val scaleFactor = (state.scalePercent / 100f).coerceIn(0.75f, 1.35f)
+    val fittedSp = (baseSp * scaleFactor).coerceIn(8.5f, 20f)
+    val lineSpacingMult = (state.lineSpacingPct / 100f).coerceIn(1.05f, 1.8f)
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .aspectRatio(16f / 7.2f)
+            .aspectRatio(16f / 9f)
             .clip(shape)
             .background(if (state.liveStatus == "BLACKOUT") Color.Black else theme.bg)
             .border(
@@ -343,7 +500,7 @@ private fun StagePreviewCanvas(state: VesperUiState) {
                 ),
                 shape = shape
             )
-            .padding(14.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
         // Status pill top-left
         Row(
@@ -381,12 +538,22 @@ private fun StagePreviewCanvas(state: VesperUiState) {
         }
 
         AnimatedContent(
-            targetState = Triple(state.liveStatus, slide?.title.orEmpty(), pageText),
-            transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(140)) },
-            modifier = Modifier.align(Alignment.Center).padding(horizontal = 8.dp),
+            targetState = listOf(state.liveStatus, slide?.title.orEmpty(), slide?.subtitle.orEmpty(), pageText, slide?.currentPage?.toString().orEmpty()),
+            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+            modifier = Modifier
+                .align(Alignment.Center)
+                .fillMaxWidth()
+                .padding(top = 18.dp, bottom = 4.dp, start = 6.dp, end = 6.dp),
             label = "stageMonitor"
-        ) { (status, title, body) ->
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        ) { snapVals ->
+            val status = snapVals[0]
+            val title = snapVals[1]
+            val subtitle = snapVals[2]
+            val body = snapVals[3]
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = if (status == "LIVE") horizAlign else Alignment.CenterHorizontally
+            ) {
                 when (status) {
                     "BLACKOUT" -> Text("Audience screen blacked out", color = TextTertiary, fontSize = 12.sp)
                     "LOGO" -> {
@@ -397,18 +564,67 @@ private fun StagePreviewCanvas(state: VesperUiState) {
                         Text("WORSHIP · REHEARSE · PRESENT", color = theme.text.copy(alpha = 0.72f), fontSize = 8.5.sp, letterSpacing = 1.4.sp)
                     }
                     "LIVE" -> {
-                        Text(title, color = theme.accent, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            body,
-                            color = theme.text,
-                            fontFamily = FontFamily.Serif,
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp,
-                            textAlign = TextAlign.Center,
-                            maxLines = 4,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        when {
+                            isSongTitleSlide -> {
+                                // Phase 4.2: Slide 1 = Clean Song Title Slide ONLY
+                                Text(
+                                    text = title,
+                                    color = theme.text,
+                                    fontFamily = fontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = fittedSp.sp,
+                                    lineHeight = (fittedSp * 1.25f).sp,
+                                    textAlign = textAlign,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                if (subtitle.isNotBlank()) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = subtitle,
+                                        color = theme.accent,
+                                        fontFamily = fontFamily,
+                                        fontSize = 11.sp,
+                                        textAlign = textAlign,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                            isSongLyricsSlide -> {
+                                // Phase 4.2: Slide 2+ = Lyrics ONLY (NO repeated title header!)
+                                Text(
+                                    text = body,
+                                    color = theme.text,
+                                    fontFamily = fontFamily,
+                                    fontWeight = fontWeight,
+                                    fontSize = fittedSp.sp,
+                                    lineHeight = (fittedSp * lineSpacingMult).sp,
+                                    textAlign = textAlign,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            else -> {
+                                // Scripture / Sermon slide
+                                Text(
+                                    text = if (subtitle.isNotBlank()) "$title · $subtitle" else title,
+                                    color = theme.accent,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 11.5.sp,
+                                    textAlign = textAlign,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(Modifier.height(5.dp))
+                                Text(
+                                    text = body,
+                                    color = theme.text,
+                                    fontFamily = fontFamily,
+                                    fontWeight = fontWeight,
+                                    fontSize = fittedSp.sp,
+                                    lineHeight = (fittedSp * lineSpacingMult).sp,
+                                    textAlign = textAlign,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
                     }
                     else -> Text("Standby — Select a verse or song to go live", color = theme.text.copy(alpha = 0.55f), fontSize = 12.sp, textAlign = TextAlign.Center)
                 }
@@ -678,10 +894,33 @@ private fun OrganizedBibleBrowser(
 
     fun combinedSelection(): Triple<String, String, String> {
         val list = selectedVerses
-        val title = if (list.size == 1) list.first().reference else "${list.first().reference} + ${list.size - 1} more"
+        if (list.isEmpty()) return Triple("", "", "")
         val subtitle = list.map { it.translation }.distinct().joinToString(" · ")
-        val body = list.joinToString("\n\n") { "${it.reference}\n${it.text}" }
-        return Triple(title, subtitle, body)
+        if (list.size == 1) {
+            return Triple(list.first().reference, subtitle, list.first().text)
+        }
+        val parsed = list.map { v ->
+            val colon = v.reference.lastIndexOf(':')
+            if (colon > 0) {
+                Triple(v.reference.substring(0, colon), v.reference.substring(colon + 1).trim(), v)
+            } else {
+                Triple(v.reference, "", v)
+            }
+        }
+        val chapters = parsed.map { it.first }.distinct()
+        return if (chapters.size == 1 && parsed.all { it.second.toIntOrNull() != null }) {
+            val sorted = parsed.sortedBy { it.second.toInt() }
+            val nums = sorted.map { it.second.toInt() }
+            val isContiguous = nums.zipWithNext().all { (a, b) -> b == a + 1 }
+            val rangeLabel = if (isContiguous) "${nums.first()}–${nums.last()}" else nums.joinToString(", ")
+            val title = "${chapters.first()}:$rangeLabel"
+            val body = sorted.joinToString("\n") { "${it.second} ${it.third.text}" }
+            Triple(title, subtitle, body)
+        } else {
+            val title = list.map { it.reference }.distinct().joinToString(" · ")
+            val body = list.joinToString("\n") { "${it.reference} — ${it.text}" }
+            Triple(title, subtitle, body)
+        }
     }
 
     val effectiveQuery = when {
@@ -1226,11 +1465,19 @@ private fun NumberPillGrid(
 
 @Composable
 private fun SongsOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var songSourceTab by remember { mutableIntStateOf(0) } // 0 = Local Songs, 1 = Online Songs
     var showAdd by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
     var title by remember { mutableStateOf("") }
     var author by remember { mutableStateOf("") }
     var body by remember { mutableStateOf("") }
+
+    var onlineQuery by remember { mutableStateOf("") }
+    var onlineLoading by remember { mutableStateOf(false) }
+    var onlineError by remember { mutableStateOf<String?>(null) }
+    var onlineResults by remember { mutableStateOf<List<OnlineSongResult>>(emptyList()) }
+    var onlineSearched by remember { mutableStateOf(false) }
 
     val filteredHymns = remember(state.hymns, search) {
         if (search.isBlank()) state.hymns
@@ -1240,93 +1487,275 @@ private fun SongsOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
                 it.body.contains(search, ignoreCase = true)
         }
     }
+    val localTitleSet = remember(state.hymns) { state.hymns.map { it.title.trim().lowercase() }.toSet() }
+
+    fun runOnlineSearch() {
+        val q = onlineQuery.trim()
+        if (q.isEmpty()) return
+        onlineLoading = true
+        onlineError = null
+        onlineSearched = true
+        scope.launch {
+            OnlineSongsClient.searchSongs(q)
+                .onSuccess { list -> onlineResults = list }
+                .onFailure { err ->
+                    onlineResults = emptyList()
+                    onlineError = err.message ?: "Unable to reach online song catalog. Check your internet connection."
+                }
+            onlineLoading = false
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("Christian Hymns (${filteredHymns.size})", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.5.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (state.canUndoHymn) {
-                    OutlinedButton(onClick = { onApply(VesperNative.undoRemoveHymn()) }) { Text("Undo", fontSize = 12.sp) }
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xD9111620))
+                    .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                listOf("Local (${state.hymns.size})", "Online").forEachIndexed { idx, label ->
+                    val sel = songSourceTab == idx
+                    Surface(
+                        shape = RoundedCornerShape(9.dp),
+                        color = if (sel) StageChampagneFill else Color.Transparent,
+                        border = if (sel) BorderStroke(1.dp, StageChampagne.copy(alpha = 0.55f)) else null,
+                        modifier = Modifier.clickable { songSourceTab = idx }
+                    ) {
+                        Text(
+                            label,
+                            color = if (sel) StageChampagne else TextSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
                 }
-                StagePrimaryPill(if (showAdd) "Close" else "+ Add Song") { showAdd = !showAdd }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (songSourceTab == 0 && state.canUndoHymn) {
+                    OutlinedButton(onClick = { onApply(VesperNative.undoRemoveHymn()) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                        Text("Undo", fontSize = 11.5.sp)
+                    }
+                }
+                if (songSourceTab == 0) {
+                    StagePrimaryPill(if (showAdd) "Close" else "+ Add Song") { showAdd = !showAdd }
+                }
             }
         }
         Spacer(Modifier.height(8.dp))
-        // Compact Search Bar for all 413+ Christian hymns
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(40.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(Color(0xD9111620))
-                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(Icons.Default.Search, contentDescription = null, tint = StageChampagne, modifier = Modifier.size(17.dp))
-            Spacer(Modifier.width(8.dp))
-            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                if (search.isEmpty()) {
-                    Text("Search 400+ Christian hymns & lyrics...", color = TextTertiary, fontSize = 13.sp)
+
+        if (songSourceTab == 0) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xD9111620))
+                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.Search, contentDescription = null, tint = StageChampagne, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(8.dp))
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (search.isEmpty()) {
+                        Text("Search local songs & hymns...", color = TextTertiary, fontSize = 13.sp)
+                    }
+                    BasicTextField(
+                        value = search,
+                        onValueChange = { search = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = TextPrimary, fontSize = 13.5.sp),
+                        cursorBrush = SolidColor(StageChampagne),
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
-                BasicTextField(
-                    value = search,
-                    onValueChange = { search = it },
-                    singleLine = true,
-                    textStyle = TextStyle(color = TextPrimary, fontSize = 13.5.sp),
-                    cursorBrush = SolidColor(StageChampagne),
-                    modifier = Modifier.fillMaxWidth()
-                )
+                if (search.isNotEmpty()) {
+                    Icon(Icons.Default.Close, contentDescription = "Clear", tint = TextSecondary, modifier = Modifier.size(16.dp).clickable { search = "" })
+                }
             }
-            if (search.isNotEmpty()) {
-                Icon(Icons.Default.Close, contentDescription = "Clear", tint = TextSecondary, modifier = Modifier.size(16.dp).clickable { search = "" })
-            }
-        }
-        if (showAdd) {
-            Spacer(Modifier.height(8.dp))
-            GlassSurface(shape = RoundedCornerShape(16.dp), tint = StageSmokedCard, accentBorder = StageChampagne, borderAlpha = 0.25f) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Song Title") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = author, onValueChange = { author = it }, label = { Text("Author / Rights") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = body, onValueChange = { body = it }, label = { Text("Lyrics (blank line = new slide)") }, minLines = 3, modifier = Modifier.fillMaxWidth())
-                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                        StagePrimaryPill("Save Song") {
-                            if (title.isNotBlank() && body.isNotBlank()) {
-                                onApply(VesperNative.upsertHymn("", title.trim(), author.trim(), body.trim()))
-                                title = ""; author = ""; body = ""; showAdd = false
+            if (showAdd) {
+                Spacer(Modifier.height(8.dp))
+                GlassSurface(shape = RoundedCornerShape(16.dp), tint = StageSmokedCard, accentBorder = StageChampagne, borderAlpha = 0.25f) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Song Title") }, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = author, onValueChange = { author = it }, label = { Text("Author / Rights") }, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = body, onValueChange = { body = it }, label = { Text("Lyrics (blank line = new slide)") }, minLines = 3, modifier = Modifier.fillMaxWidth())
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                            StagePrimaryPill("Save Song") {
+                                if (title.isNotBlank() && body.isNotBlank()) {
+                                    onApply(VesperNative.upsertHymn("", title.trim(), author.trim(), body.trim()))
+                                    title = ""; author = ""; body = ""; showAdd = false
+                                }
                             }
                         }
                     }
                 }
             }
-        }
-        Spacer(Modifier.height(8.dp))
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 14.dp)) {
-            items(filteredHymns, key = { it.id }) { hymn ->
-                Surface(shape = RoundedCornerShape(16.dp), color = StageSmokedCard, border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(hymn.title, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
-                                Text(hymn.author.ifBlank { "Classic Hymnal" }, color = TextSecondary, fontSize = 11.5.sp)
+            Spacer(Modifier.height(8.dp))
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 14.dp)) {
+                items(filteredHymns, key = { it.id }) { hymn ->
+                    Surface(shape = RoundedCornerShape(16.dp), color = StageSmokedCard, border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(hymn.title, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
+                                    Text(hymn.author.ifBlank { "Classic Hymnal" }, color = TextSecondary, fontSize = 11.5.sp)
+                                }
+                                IconButton(onClick = { onApply(VesperNative.removeHymn(hymn.id)) }) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Remove", tint = TextTertiary, modifier = Modifier.size(18.dp))
+                                }
                             }
-                            IconButton(onClick = { onApply(VesperNative.removeHymn(hymn.id)) }) {
-                                Icon(Icons.Default.DeleteOutline, contentDescription = "Remove", tint = TextTertiary, modifier = Modifier.size(18.dp))
+                            Text(
+                                hymn.body.lineSequence().take(2).joinToString(" / "),
+                                color = TextTertiary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = { onApply(VesperNative.addServiceItem("HYMN", hymn.title, hymn.author, hymn.body)) }) {
+                                    Text("+ Service", fontSize = 12.sp, color = TextSecondary)
+                                }
+                                StagePrimaryPill("Show Live") {
+                                    onApply(VesperNative.publishDirect(hymn.title, hymn.author, hymn.body, "HYMN"))
+                                }
                             }
                         }
-                        Text(
-                            hymn.body.lineSequence().take(2).joinToString(" / "),
-                            color = TextTertiary,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xD9111620))
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.CloudQueue, contentDescription = null, tint = StageChampagne, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (onlineQuery.isEmpty()) {
+                            Text("Search worship songs online (LRCLIB)...", color = TextTertiary, fontSize = 13.sp)
+                        }
+                        BasicTextField(
+                            value = onlineQuery,
+                            onValueChange = { onlineQuery = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = TextPrimary, fontSize = 13.5.sp),
+                            cursorBrush = SolidColor(StageChampagne),
+                            modifier = Modifier.fillMaxWidth()
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = { onApply(VesperNative.addServiceItem("HYMN", hymn.title, hymn.author, hymn.body)) }) {
-                                Text("+ Service", fontSize = 12.sp, color = TextSecondary)
+                    }
+                    if (onlineQuery.isNotEmpty()) {
+                        Icon(Icons.Default.Close, contentDescription = "Clear", tint = TextSecondary, modifier = Modifier.size(16.dp).clickable { onlineQuery = "" })
+                    }
+                }
+                StagePrimaryPill(if (onlineLoading) "..." else "Search") {
+                    if (!onlineLoading) runOnlineSearch()
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            when {
+                onlineLoading -> {
+                    Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CircularProgressIndicator(color = StageChampagne, strokeWidth = 2.dp, modifier = Modifier.size(26.dp))
+                            Text("Searching online worship lyrics...", color = TextSecondary, fontSize = 12.5.sp)
+                        }
+                    }
+                }
+                onlineError != null -> {
+                    Surface(shape = RoundedCornerShape(14.dp), color = StageSmokedCard, border = BorderStroke(1.dp, StandbyAmber.copy(alpha = 0.4f)), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Online search unavailable", color = StandbyAmber, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
+                            Text(onlineError!!, color = TextSecondary, fontSize = 12.sp)
+                            OutlinedButton(onClick = { runOnlineSearch() }) { Text("Retry", fontSize = 12.sp) }
+                        }
+                    }
+                }
+                !onlineSearched -> {
+                    Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                        Text(
+                            "Search by song title or artist (e.g. "Goodness of God", "Way Maker", "10,000 Reasons") to import songs into your offline library.",
+                            color = TextTertiary,
+                            fontSize = 12.5.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+                onlineResults.isEmpty() -> {
+                    Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                        Text("No online songs matched "$onlineQuery". Try a shorter title or artist name.", color = TextSecondary, fontSize = 12.5.sp, textAlign = TextAlign.Center)
+                    }
+                }
+                else -> {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 14.dp)) {
+                        items(onlineResults, key = { it.id }) { song ->
+                            val cleanLyrics = remember(song) {
+                                song.plainLyrics.ifBlank { OnlineSongsClient.stripLrcTimestamps(song.syncedLyrics) }.trim()
                             }
-                            StagePrimaryPill("Show Live") {
-                                onApply(VesperNative.publishDirect(hymn.title, hymn.author, hymn.body, "HYMN"))
+                            val alreadySaved = localTitleSet.contains(song.title.trim().lowercase())
+                            Surface(shape = RoundedCornerShape(16.dp), color = StageSmokedCard, border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)), modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(song.title, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
+                                            Text(
+                                                listOf(song.artist, song.album).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "Online Catalog" },
+                                                color = TextSecondary,
+                                                fontSize = 11.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (alreadySaved) {
+                                            Surface(shape = RoundedCornerShape(8.dp), color = Color(0x2810B981), border = BorderStroke(1.dp, Color(0x6610B981))) {
+                                                Text("Saved Offline", color = Color(0xFF34D399), fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+                                            }
+                                        }
+                                    }
+                                    if (cleanLyrics.isNotBlank()) {
+                                        Text(
+                                            cleanLyrics.lineSequence().filter { it.isNotBlank() }.take(2).joinToString(" / "),
+                                            color = TextTertiary,
+                                            fontSize = 12.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        if (!alreadySaved && cleanLyrics.isNotBlank()) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    onApply(VesperNative.upsertHymn("", song.title.trim(), song.artist.trim(), cleanLyrics))
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Icon(Icons.Default.DownloadDone, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Save Offline", fontSize = 12.sp)
+                                            }
+                                        }
+                                        if (cleanLyrics.isNotBlank()) {
+                                            StagePrimaryPill("Show Live") {
+                                                onApply(VesperNative.publishDirect(song.title.trim(), song.artist.trim(), cleanLyrics, "HYMN"))
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1377,15 +1806,63 @@ private fun ThemesOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 14.dp)) {
         item {
             GlassSurface(shape = RoundedCornerShape(18.dp), tint = StageSmokedCard, accentBorder = StageChampagne, borderAlpha = 0.22f, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp)) {
-                    Text("Scripture Scale: ${state.scalePercent}%", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    Slider(
-                        value = state.scalePercent.toFloat(),
-                        onValueChange = { onApply(VesperNative.setScalePercent(it.toInt())) },
-                        valueRange = 70f..160f,
-                        steps = 8,
-                        colors = SliderDefaults.colors(thumbColor = StageChampagne, activeTrackColor = StageChampagne, inactiveTrackColor = SlatePressed)
-                    )
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column {
+                        Text("Presentation Scale: ${state.scalePercent}%", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Slider(
+                            value = state.scalePercent.toFloat(),
+                            onValueChange = { onApply(VesperNative.setScalePercent(it.toInt())) },
+                            valueRange = 70f..160f,
+                            steps = 8,
+                            colors = SliderDefaults.colors(thumbColor = StageChampagne, activeTrackColor = StageChampagne, inactiveTrackColor = SlatePressed)
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text("Font Family", color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("serif" to "Serif", "sans" to "Sans", "mono" to "Mono").forEach { (id, label) ->
+                                FilterChip(
+                                    selected = state.fontFamily.equals(id, ignoreCase = true),
+                                    onClick = { onApply(VesperNative.setPresentationStyle(id, state.fontWeight, state.textAlign, state.lineSpacingPct)) },
+                                    label = { Text(label, fontSize = 12.sp) }
+                                )
+                            }
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text("Font Weight", color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("normal" to "Regular", "medium" to "Medium", "bold" to "Bold").forEach { (id, label) ->
+                                FilterChip(
+                                    selected = state.fontWeight.equals(id, ignoreCase = true),
+                                    onClick = { onApply(VesperNative.setPresentationStyle(state.fontFamily, id, state.textAlign, state.lineSpacingPct)) },
+                                    label = { Text(label, fontSize = 12.sp) }
+                                )
+                            }
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text("Text Alignment", color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("left" to "Left", "center" to "Center", "right" to "Right").forEach { (id, label) ->
+                                FilterChip(
+                                    selected = state.textAlign.equals(id, ignoreCase = true),
+                                    onClick = { onApply(VesperNative.setPresentationStyle(state.fontFamily, state.fontWeight, id, state.lineSpacingPct)) },
+                                    label = { Text(label, fontSize = 12.sp) }
+                                )
+                            }
+                        }
+                    }
+                    Column {
+                        Text("Line Spacing: ${state.lineSpacingPct}%", color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Slider(
+                            value = state.lineSpacingPct.toFloat(),
+                            onValueChange = { onApply(VesperNative.setPresentationStyle(state.fontFamily, state.fontWeight, state.textAlign, it.toInt())) },
+                            valueRange = 105f..180f,
+                            steps = 14,
+                            colors = SliderDefaults.colors(thumbColor = StageChampagne, activeTrackColor = StageChampagne, inactiveTrackColor = SlatePressed)
+                        )
+                    }
                 }
             }
         }

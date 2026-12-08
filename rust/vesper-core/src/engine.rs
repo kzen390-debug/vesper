@@ -1,4 +1,4 @@
-use crate::bible::{builtin_hymns, builtin_verses, paginate_text, search_verses, ScriptureVerse};
+use crate::bible::{builtin_hymns, builtin_verses, paginate_slide, search_verses, ScriptureVerse};
 use crate::choirsync::{default_choir_songs, ChoirSong, ChoirSyncSession, ChoirTrack};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -31,6 +31,14 @@ pub struct LiveSnapshot {
     pub slide: Option<SlidePayload>,
     pub scale_percent: u32,
     pub theme_id: String,
+    #[serde(default = "default_font_family")]
+    pub font_family: String,
+    #[serde(default = "default_font_weight")]
+    pub font_weight: String,
+    #[serde(default = "default_text_align")]
+    pub text_align: String,
+    #[serde(default = "default_line_spacing")]
+    pub line_spacing_pct: u32,
     pub updated_at_ms: u64,
 }
 
@@ -65,6 +73,14 @@ pub struct PersistedData {
     pub manifest_rev: u64,
     #[serde(default = "default_theme_id")]
     pub theme_id: String,
+    #[serde(default = "default_font_family")]
+    pub font_family: String,
+    #[serde(default = "default_font_weight")]
+    pub font_weight: String,
+    #[serde(default = "default_text_align")]
+    pub text_align: String,
+    #[serde(default = "default_line_spacing")]
+    pub line_spacing_pct: u32,
     pub service_order: Vec<ServiceItem>,
     pub hymns: Vec<HymnItem>,
     pub sermon_note: SermonNote,
@@ -72,9 +88,11 @@ pub struct PersistedData {
     pub choir_songs: Vec<ChoirSong>,
 }
 
-fn default_theme_id() -> String {
-    "obsidian".to_string()
-}
+fn default_theme_id() -> String { "obsidian".to_string() }
+fn default_font_family() -> String { "serif".to_string() }
+fn default_font_weight() -> String { "normal".to_string() }
+fn default_text_align() -> String { "center".to_string() }
+fn default_line_spacing() -> u32 { 135 }
 
 fn default_rev() -> u64 { 1 }
 
@@ -137,6 +155,10 @@ impl VesperEngine {
                 slide: None,
                 scale_percent: 100,
                 theme_id: "obsidian".to_string(),
+                font_family: default_font_family(),
+                font_weight: default_font_weight(),
+                text_align: default_text_align(),
+                line_spacing_pct: default_line_spacing(),
                 updated_at_ms: now_ms(),
             },
             service_order: vec![
@@ -200,6 +222,10 @@ impl VesperEngine {
                 self.manifest_rev = data.manifest_rev.max(1);
                 self.live.scale_percent = data.scale_percent.clamp(70, 160);
                 self.live.theme_id = data.theme_id;
+                self.live.font_family = data.font_family;
+                self.live.font_weight = data.font_weight;
+                self.live.text_align = data.text_align;
+                self.live.line_spacing_pct = data.line_spacing_pct.clamp(105, 190);
                 self.service_order = data.service_order;
                 self.hymns = data.hymns;
                 if self.hymns.len() < 20 {
@@ -228,6 +254,10 @@ impl VesperEngine {
             scale_percent: self.live.scale_percent,
             manifest_rev: self.manifest_rev,
             theme_id: self.live.theme_id.clone(),
+            font_family: self.live.font_family.clone(),
+            font_weight: self.live.font_weight.clone(),
+            text_align: self.live.text_align.clone(),
+            line_spacing_pct: self.live.line_spacing_pct,
             service_order: self.service_order.clone(),
             hymns: self.hymns.clone(),
             sermon_note: self.sermon_note.clone(),
@@ -259,7 +289,7 @@ impl VesperEngine {
     }
 
     pub fn set_preview(&mut self, title: String, subtitle: String, body: String, source_kind: String) {
-        let pages = paginate_text(&body, self.live.scale_percent);
+        let pages = paginate_slide(&title, &subtitle, &body, &source_kind, self.live.scale_percent);
         self.preview = Some(SlidePayload {
             title,
             subtitle,
@@ -279,7 +309,7 @@ impl VesperEngine {
     }
 
     pub fn publish_direct(&mut self, title: String, subtitle: String, body: String, source_kind: String) {
-        let pages = paginate_text(&body, self.live.scale_percent);
+        let pages = paginate_slide(&title, &subtitle, &body, &source_kind, self.live.scale_percent);
         let slide = SlidePayload {
             title,
             subtitle,
@@ -294,6 +324,24 @@ impl VesperEngine {
         self.live.updated_at_ms = now_ms();
     }
 
+    pub fn set_presentation_style(&mut self, font_family: String, font_weight: String, text_align: String, line_spacing_pct: u32) {
+        self.live.font_family = font_family;
+        self.live.font_weight = font_weight;
+        self.live.text_align = text_align;
+        self.live.line_spacing_pct = line_spacing_pct.clamp(105, 190);
+        self.live.updated_at_ms = now_ms();
+        self.save_to_disk();
+    }
+
+    pub fn set_choir_song_lyrics(&mut self, song_id: &str, lyrics: String) {
+        if let Some(song) = self.choir_songs.iter_mut().find(|s| s.id == song_id) {
+            song.lyrics = lyrics;
+            self.manifest_rev += 1;
+            self.choir_session.manifest_rev = self.manifest_rev;
+            self.save_to_disk();
+        }
+    }
+
     pub fn set_theme(&mut self, theme_id: String) {
         self.live.theme_id = theme_id;
         self.live.updated_at_ms = now_ms();
@@ -304,11 +352,11 @@ impl VesperEngine {
         let clamped = scale.clamp(70, 160);
         self.live.scale_percent = clamped;
         if let Some(ref mut p) = self.preview {
-            p.pages = paginate_text(&p.raw_body, clamped);
+            p.pages = paginate_slide(&p.title, &p.subtitle, &p.raw_body, &p.source_kind, clamped);
             if p.current_page >= p.pages.len() { p.current_page = p.pages.len().saturating_sub(1); }
         }
         if let Some(ref mut l) = self.live.slide {
-            l.pages = paginate_text(&l.raw_body, clamped);
+            l.pages = paginate_slide(&l.title, &l.subtitle, &l.raw_body, &l.source_kind, clamped);
             if l.current_page >= l.pages.len() { l.current_page = l.pages.len().saturating_sub(1); }
         }
         self.live.updated_at_ms = now_ms();

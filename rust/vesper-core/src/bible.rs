@@ -344,3 +344,121 @@ pub fn builtin_hymns() -> Vec<(String, String, String, String)> {
     }
     out
 }
+
+
+/// Builds clean presentation slides:
+/// - For HYMN (songs): Slide 1 is ALWAYS a dedicated Title Slide; Slide 2+ are lyrics-only stanzas.
+/// - For SCRIPTURE: Keeps multiple selected verses together on one slide unless exceeding safe readable capacity.
+pub fn paginate_slide(title: &str, subtitle: &str, body: &str, source_kind: &str, scale_percent: u32) -> Vec<String> {
+    let kind = source_kind.trim().to_uppercase();
+    let clamped = scale_percent.clamp(70, 160);
+
+    if kind == "HYMN" {
+        let mut pages = Vec::new();
+        let clean_title = title.trim();
+        let clean_sub = subtitle.trim();
+        if !clean_sub.is_empty() {
+            pages.push(format!("{}\n{}", clean_title, clean_sub));
+        } else {
+            pages.push(clean_title.to_string());
+        }
+        let max_chars: usize = ((240.0 * (100.0 / clamped as f64)).round() as usize).clamp(110, 340);
+        let trimmed = body.trim();
+        if !trimmed.is_empty() {
+            for stanza in trimmed.split("\n\n") {
+                let st = stanza.trim();
+                if st.is_empty() { continue; }
+                let lines: Vec<&str> = st.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+                if st.len() <= max_chars && lines.len() <= 5 {
+                    pages.push(lines.join("\n"));
+                } else {
+                    let mut cur = String::new();
+                    let mut cur_lines = 0usize;
+                    for ln in lines {
+                        if !cur.is_empty() && (cur.len() + 1 + ln.len() > max_chars || cur_lines >= 4) {
+                            pages.push(cur);
+                            cur = ln.to_string();
+                            cur_lines = 1;
+                        } else {
+                            if !cur.is_empty() { cur.push('\n'); }
+                            cur.push_str(ln);
+                            cur_lines += 1;
+                        }
+                    }
+                    if !cur.is_empty() { pages.push(cur); }
+                }
+            }
+        }
+        return pages;
+    }
+
+    // SCRIPTURE or general: preserve multiple selected verses together on the same slide
+    // and only split at verse/line boundaries if genuinely exceeding safe readable capacity.
+    let max_chars: usize = ((380.0 * (100.0 / clamped as f64)).round() as usize).clamp(180, 520);
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return vec![String::new()];
+    }
+    if trimmed.len() <= max_chars {
+        return vec![trimmed.to_string()];
+    }
+    let mut pages = Vec::new();
+    let mut current = String::new();
+    for block in trimmed.split('\n') {
+        let b = block.trim();
+        if b.is_empty() { continue; }
+        if !current.is_empty() && current.len() + 1 + b.len() > max_chars {
+            pages.push(current);
+            current = String::new();
+        }
+        if b.len() <= max_chars {
+            if !current.is_empty() { current.push('\n'); }
+            current.push_str(b);
+        } else {
+            for word in b.split_whitespace() {
+                let cand = if current.is_empty() { word.len() } else { current.len() + 1 + word.len() };
+                if cand > max_chars && !current.is_empty() {
+                    pages.push(current);
+                    current = word.to_string();
+                } else {
+                    if !current.is_empty() { current.push(' '); }
+                    current.push_str(word);
+                }
+            }
+        }
+    }
+    if !current.is_empty() { pages.push(current); }
+    if pages.is_empty() { pages.push(trimmed.to_string()); }
+    pages
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verifies_complete_66_book_offline_bibles_and_hymns() {
+        let verses = builtin_verses();
+        assert!(verses.len() > 90_000, "Expected >90k verses, got {}", verses.len());
+        let ps119 = search_verses(&verses, "Psalms 119", "KJV");
+        assert_eq!(ps119.len(), 176, "Psalm 119 must return all 176 verses");
+        let hymns = builtin_hymns();
+        assert!(hymns.len() >= 400, "Expected >=400 offline hymns, got {}", hymns.len());
+    }
+
+    #[test]
+    fn song_slide_1_is_title_only_and_slide_2_is_lyrics() {
+        let pages = paginate_slide("Amazing Grace", "John Newton", "Amazing grace how sweet the sound\nThat saved a wretch like me\n\nTwas grace that taught my heart to fear", "HYMN", 100);
+        assert_eq!(pages.len(), 3);
+        assert_eq!(pages[0], "Amazing Grace\nJohn Newton");
+        assert!(!pages[1].contains("Amazing Grace\nJohn Newton"));
+    }
+
+    #[test]
+    fn multi_verse_scripture_stays_together_on_one_slide() {
+        let body = "16 For God so loved the world, that he gave his only begotten Son.\n17 For God sent not his Son into the world to condemn the world.";
+        let pages = paginate_slide("John 3:16–17", "KJV", body, "SCRIPTURE", 100);
+        assert_eq!(pages.len(), 1, "Two short verses must display together on one slide");
+        assert!(pages[0].contains("16 For God") && pages[0].contains("17 For God"));
+    }
+}

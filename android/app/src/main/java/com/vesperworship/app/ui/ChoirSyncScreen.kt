@@ -40,10 +40,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vesperworship.app.choirsync.ChoirSyncListenerClient
+import com.vesperworship.app.choirsync.OnlineSongResult
+import com.vesperworship.app.choirsync.OnlineSongsClient
 import com.vesperworship.app.choirsync.ClockSyncResult
 import com.vesperworship.app.choirsync.RemoteSessionSnapshot
 import com.vesperworship.app.choirsync.VesperAudioManager
@@ -94,7 +98,10 @@ fun ChoirSyncScreen(
     var isMuted by remember { mutableStateOf(VesperAudioManager.isMuted()) }
     var showNewSongDialog by remember { mutableStateOf(false) }
     var trackTargetSong by remember { mutableStateOf<ChoirSongUi?>(null) }
+    var lyricsEditorSong by remember { mutableStateOf<ChoirSongUi?>(null) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
+    var showTroubleshooting by remember { mutableStateOf(false) }
+    var partHasNoAudio by remember { mutableStateOf(false) }
 
     // Stable persisted Singer memberId so reconnecting never creates duplicate members on Host
     val memberId = remember {
@@ -204,13 +211,21 @@ fun ChoirSyncScreen(
         }
     }
 
-    // Singer diff/fetch + SHA verification + AUTO-CALIBRATED phase-locked playback (uses startPositionMs!)
+    // Singer diff/fetch + SHA verification + STRICT exact-part assignment + AUTO-CALIBRATED phase-locked playback
     LaunchedEffect(connectedHostIp, connectedHostPort, state.choirSession.calibrationOffsetMs) {
         val ip = connectedHostIp ?: return@LaunchedEffect
         var consecutiveFailures = 0
+        var wasDisconnected = false
         while (connectedHostIp == ip) {
             ChoirSyncListenerClient.pollSession(ip, connectedHostPort, memberId, preferredRole)
                 .onSuccess { snap ->
+                    if (wasDisconnected || clockSync == null) {
+                        wasDisconnected = false
+                        ChoirSyncListenerClient.syncClock(ip, connectedHostPort).onSuccess { csRes ->
+                            clockSync = csRes
+                            rttMs = csRes.rttMs
+                        }
+                    }
                     consecutiveFailures = 0
                     reconnecting = false
                     remoteSession = snap
@@ -220,11 +235,26 @@ fun ChoirSyncScreen(
                     if (revChanged || roleChanged) {
                         lastSeenRev = snap.manifestRev
                         lastAssignedRole = snap.assignedRole
-                        val matchingTrack = snap.activeTracks.firstOrNull { it.role.equals(snap.assignedRole, ignoreCase = true) }
-                            ?: snap.activeTracks.firstOrNull { it.role.equals("Full Mix", ignoreCase = true) }
-                            ?: snap.activeTracks.firstOrNull()
+                        // STRICT EXACT-ROLE MATCHING: Never fall back to Full Mix or another part.
+                        val matchingTrack = snap.activeTracks.firstOrNull {
+                            it.role.equals(snap.assignedRole, ignoreCase = true)
+                        }
 
-                        if (matchingTrack != null) {
+                        if (matchingTrack == null) {
+                            // No audio assigned for this singer's part -> remain completely silent
+                            partHasNoAudio = true
+                            cachedTrackKey = null
+                            cachedTrackPath = null
+                            if (listenerPlaying || VesperAudioManager.isPlaying()) {
+                                VesperAudioManager.stop()
+                            }
+                            listenerPlaying = false
+                            lastScheduledStartMs = 0L
+                            lastDriftMs = 0L
+                            listenerReadiness = "Silent"
+                            ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, "Silent")
+                        } else {
+                            partHasNoAudio = false
                             val key = "${matchingTrack.id}:${matchingTrack.sha256}"
                             if (key != cachedTrackKey) {
                                 listenerReadiness = "Fetching"
@@ -235,9 +265,10 @@ fun ChoirSyncScreen(
                                         cachedTrackPath = path
                                         listenerReadiness = "Ready"
                                         ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, "Ready")
-                                        if (snap.isPlaying && roleChanged && listenerPlaying && snap.startAtHostMs > 0L) {
+                                        if (snap.isPlaying && snap.startAtHostMs > 0L) {
                                             val hostNow = clockSync?.estimateHostNowMs() ?: System.currentTimeMillis()
-                                            val targetPos = (snap.startPositionMs + (hostNow - snap.startAtHostMs)).coerceAtLeast(0L)
+                                            val calMs = state.choirSession.calibrationOffsetMs.toLong()
+                                            val targetPos = (snap.startPositionMs + (hostNow - snap.startAtHostMs) - calMs).coerceAtLeast(0L)
                                             val ok = VesperAudioManager.playTrack(path, startPosMs = (targetPos + 40L).toInt()) { listenerPlaying = false }
                                             if (ok) {
                                                 listenerPlaying = true
@@ -334,6 +365,7 @@ fun ChoirSyncScreen(
                     consecutiveFailures++
                     if (consecutiveFailures >= 3) {
                         reconnecting = true
+                        wasDisconnected = true
                     }
                 }
             delay(280)
@@ -700,11 +732,20 @@ fun ChoirSyncScreen(
                                     }
                                 }
 
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                     OutlinedButton(onClick = { trackTargetSong = song }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
                                         Icon(Icons.Default.LibraryMusic, contentDescription = null, modifier = Modifier.size(14.dp))
                                         Spacer(Modifier.width(5.dp))
                                         Text("Import Audio", fontSize = 12.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { lyricsEditorSong = song },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        border = BorderStroke(1.dp, if (song.lyrics.isNotBlank()) ChoirCobalt.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.22f))
+                                    ) {
+                                        Icon(Icons.Default.Lyrics, contentDescription = null, tint = if (song.lyrics.isNotBlank()) ChoirCobalt else TextSecondary, modifier = Modifier.size(14.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(if (song.lyrics.isNotBlank()) "Edit Lyrics" else "Lyrics", fontSize = 12.sp)
                                     }
                                     if (song.youtubeRefUrl.isNotBlank()) {
                                         TextButton(onClick = {
@@ -1186,111 +1227,226 @@ fun ChoirSyncScreen(
                 }
             } else {
                 val snap = remoteSession
+                val rawLyrics = snap?.activeSongLyrics.orEmpty()
+                val timedLines = remember(rawLyrics) { OnlineSongsClient.parseLrcLines(rawLyrics) }
+                val hasTimedLrc = timedLines.any { it.timeMs >= 0L }
+                val lyricsListState = rememberLazyListState()
+
+                // Compute live position for synced lyrics (even if this part is silent, track host clock!)
+                var liveLyricPosMs by remember { mutableLongStateOf(0L) }
+                LaunchedEffect(snap?.isPlaying, snap?.startAtHostMs, snap?.startPositionMs, listenerPlaying, partHasNoAudio) {
+                    while (snap?.isPlaying == true) {
+                        liveLyricPosMs = if (listenerPlaying && !partHasNoAudio && VesperAudioManager.isPlaying()) {
+                            VesperAudioManager.currentPositionMs().toLong()
+                        } else if ((snap.startAtHostMs) > 0L) {
+                            val hNow = clockSync?.estimateHostNowMs() ?: System.currentTimeMillis()
+                            (snap.startPositionMs + (hNow - snap.startAtHostMs)).coerceAtLeast(0L)
+                        } else {
+                            0L
+                        }
+                        delay(200)
+                    }
+                    if (snap?.isPlaying != true) liveLyricPosMs = 0L
+                }
+
+                val activeLyricIndex = remember(timedLines, liveLyricPosMs, hasTimedLrc) {
+                    if (!hasTimedLrc || timedLines.isEmpty()) -1
+                    else timedLines.indexOfLast { it.timeMs in 0L..liveLyricPosMs }
+                }
+
+                LaunchedEffect(activeLyricIndex) {
+                    if (activeLyricIndex >= 0) {
+                        lyricsListState.animateScrollToItem((activeLyricIndex - 1).coerceAtLeast(0))
+                    }
+                }
+
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(padding)
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    // Compact Lyrics-First Header Strip (no bulky audio player!)
                     GlassSurface(
-                        shape = RoundedCornerShape(22.dp),
+                        shape = RoundedCornerShape(18.dp),
                         tint = SingerSurface,
-                        accentBorder = SingerAccent,
-                        borderAlpha = 0.50f,
+                        accentBorder = if (partHasNoAudio) StandbyAmber else SingerAccent,
+                        borderAlpha = 0.45f,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(
-                            Modifier.fillMaxWidth().padding(22.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text("YOUR ASSIGNED PART", color = TextSecondary, fontSize = 11.sp, letterSpacing = 1.8.sp)
-                            Text(
-                                (snap?.assignedRole ?: preferredRole).uppercase(),
-                                color = TextPrimary,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 32.sp,
-                                letterSpacing = 2.sp
-                            )
-                            Text(snap?.activeSongTitle ?: "Syncing song...", color = SingerAccent, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                            Spacer(Modifier.height(4.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                VesperLivePulseDot(active = listenerPlaying && !reconnecting, activeColor = SingerAccent, idleColor = StandbyAmber, size = 8.dp)
-                                Spacer(Modifier.width(8.dp))
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                                    Surface(shape = RoundedCornerShape(8.dp), color = SingerAccent.copy(alpha = 0.18f), border = BorderStroke(1.dp, SingerAccent.copy(alpha = 0.45f))) {
+                                        Text(
+                                            (snap?.assignedRole ?: preferredRole).uppercase(),
+                                            color = SingerAccent,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 11.sp,
+                                            letterSpacing = 1.sp,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                    Text(
+                                        snap?.activeSongTitle ?: "Syncing song...",
+                                        color = TextPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 15.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    IconButton(
+                                        onClick = {
+                                            isMuted = !isMuted
+                                            VesperAudioManager.setMuted(isMuted)
+                                        },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            if (isMuted || volumeLevel == 0f || partHasNoAudio) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                                            contentDescription = "Mute",
+                                            tint = if (isMuted || partHasNoAudio) StandbyAmber else TextSecondary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { showTroubleshooting = !showTroubleshooting },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Tune,
+                                            contentDescription = "Troubleshooting",
+                                            tint = if (showTroubleshooting) SingerAccent else TextTertiary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                VesperLivePulseDot(
+                                    active = listenerPlaying && !reconnecting && !partHasNoAudio,
+                                    activeColor = SingerAccent,
+                                    idleColor = if (partHasNoAudio) TextTertiary else StandbyAmber,
+                                    size = 7.dp
+                                )
                                 Text(
                                     when {
                                         reconnecting -> "Reconnecting to Host Wi-Fi..."
-                                        listenerReadiness == "Playing" -> "AUTO-SYNC LOCKED WITH HOST"
-                                        listenerReadiness == "Ready" -> "READY (SHA-256 VERIFIED) — Waiting for Host"
-                                        listenerReadiness == "Fetching" -> "Fetching your part from Host..."
-                                        else -> "Assigned — Syncing manifest..."
+                                        partHasNoAudio -> "Silent — No ${snap?.assignedRole ?: preferredRole} track assigned"
+                                        listenerReadiness == "Playing" -> "Auto-Sync Active • Background Audio"
+                                        listenerReadiness == "Ready" -> "Ready • Waiting for Director"
+                                        listenerReadiness == "Fetching" -> "Syncing ${snap?.assignedRole ?: preferredRole} part..."
+                                        else -> "Connected • Syncing..."
                                     },
-                                    color = TextPrimary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    color = if (partHasNoAudio) StandbyAmber else TextSecondary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
                                 )
                             }
-                            Text(
-                                "Auto-Calibrated • RTT ${rttMs}ms • Drift ${if (lastDriftMs >= 0) "+" else ""}${lastDriftMs}ms",
-                                color = TextSecondary,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp
-                            )
+                            AnimatedVisibility(visible = showTroubleshooting, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                                Column(Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        "Troubleshooting • RTT ${rttMs}ms • Drift ${if (lastDriftMs >= 0) "+" else ""}${lastDriftMs}ms",
+                                        color = TextTertiary,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.sp
+                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text("Vol", color = TextSecondary, fontSize = 11.sp)
+                                        Slider(
+                                            value = if (isMuted) 0f else volumeLevel,
+                                            onValueChange = { v ->
+                                                isMuted = false
+                                                volumeLevel = v
+                                                VesperAudioManager.setMuted(false)
+                                                VesperAudioManager.setVolume(v)
+                                            },
+                                            valueRange = 0f..1f,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        OutlinedButton(
+                                            onClick = {
+                                                val ip = connectedHostIp ?: return@OutlinedButton
+                                                scope.launch {
+                                                    ChoirSyncListenerClient.syncClock(ip, connectedHostPort).onSuccess { csRes ->
+                                                        clockSync = csRes
+                                                        rttMs = csRes.rttMs
+                                                    }
+                                                }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                        ) { Text("Re-sync", fontSize = 11.sp) }
+                                    }
+                                    Text(
+                                        "Manual Offset (optional): ${if (state.choirSession.calibrationOffsetMs >= 0) "+" else ""}${state.choirSession.calibrationOffsetMs} ms",
+                                        color = TextSecondary,
+                                        fontSize = 11.sp
+                                    )
+                                    Slider(
+                                        value = state.choirSession.calibrationOffsetMs.toFloat(),
+                                        onValueChange = { onApplyJson(VesperNative.setCalibrationOffset(it.toInt())) },
+                                        valueRange = -250f..250f
+                                    )
+                                }
+                            }
                         }
                     }
 
-                    Surface(shape = RoundedCornerShape(16.dp), color = Color(0xCC111722), border = BorderStroke(1.dp, SubtleHairline), modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                "Fine-Tune Offset (Auto-Sync Active): ${if (state.choirSession.calibrationOffsetMs >= 0) "+" else ""}${state.choirSession.calibrationOffsetMs} ms",
-                                color = TextPrimary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Slider(
-                                value = state.choirSession.calibrationOffsetMs.toFloat(),
-                                onValueChange = { onApplyJson(VesperNative.setCalibrationOffset(it.toInt())) },
-                                valueRange = -250f..250f
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                IconButton(
-                                    onClick = {
-                                        isMuted = !isMuted
-                                        VesperAudioManager.setMuted(isMuted)
-                                    },
-                                    modifier = Modifier.size(32.dp)
-                                ) {
-                                    Icon(
-                                        if (isMuted || volumeLevel == 0f) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
-                                        contentDescription = "Mute",
-                                        tint = if (isMuted) StandbyAmber else TextSecondary,
-                                        modifier = Modifier.size(18.dp)
+                    // PRIMARY REHEARSAL LYRICS CANVAS (Lyrics-First!)
+                    GlassSurface(
+                        shape = RoundedCornerShape(22.dp),
+                        tint = Color(0xD90B1018),
+                        accentBorder = Color.White,
+                        borderAlpha = 0.12f,
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                    ) {
+                        if (timedLines.isEmpty()) {
+                            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(Icons.Default.Lyrics, contentDescription = null, tint = TextTertiary, modifier = Modifier.size(34.dp))
+                                    Text(
+                                        "No lyrics added for this song yet",
+                                        color = TextSecondary,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Text(
+                                        "Your director can fetch or edit lyrics from Host Session, and they will appear here automatically.",
+                                        color = TextTertiary,
+                                        fontSize = 12.5.sp,
+                                        textAlign = TextAlign.Center
                                     )
                                 }
-                                Slider(
-                                    value = if (isMuted) 0f else volumeLevel,
-                                    onValueChange = { v ->
-                                        isMuted = false
-                                        volumeLevel = v
-                                        VesperAudioManager.setMuted(false)
-                                        VesperAudioManager.setVolume(v)
-                                    },
-                                    valueRange = 0f..1f,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    "${if (isMuted) 0 else (volumeLevel * 100).toInt()}%",
-                                    color = TextSecondary,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 11.sp,
-                                    modifier = Modifier.width(36.dp)
-                                )
+                            }
+                        } else {
+                            LazyColumn(
+                                state = lyricsListState,
+                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 22.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(timedLines.size) { idx ->
+                                    val line = timedLines[idx]
+                                    val isActive = hasTimedLrc && idx == activeLyricIndex
+                                    val isPast = hasTimedLrc && activeLyricIndex >= 0 && idx < activeLyricIndex
+                                    Text(
+                                        text = line.text,
+                                        color = when {
+                                            isActive -> Color.White
+                                            isPast -> TextSecondary.copy(alpha = 0.6f)
+                                            else -> TextPrimary.copy(alpha = 0.88f)
+                                        },
+                                        fontSize = if (isActive) 22.sp else 18.sp,
+                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+                                        lineHeight = if (isActive) 30.sp else 26.sp,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
                             }
                         }
                     }
@@ -1302,6 +1458,7 @@ fun ChoirSyncScreen(
                             clockSync = null
                             cachedTrackKey = null
                             cachedTrackPath = null
+                            partHasNoAudio = false
                             lastScheduledStartMs = 0L
                             lastSeenRev = -1L
                             lastDriftMs = 0L
@@ -1566,6 +1723,187 @@ fun ChoirSyncScreen(
                 ) { Text("End and return") }
             },
             dismissButton = { TextButton(onClick = { confirmExit = false }) { Text("Stay", color = TextSecondary) } }
+        )
+    }
+
+    // Phase 3: Host Lyrics Editor + Online LRCLIB Acquisition Dialog
+    lyricsEditorSong?.let { song ->
+        var lyricsText by remember(song.id) { mutableStateOf(song.lyrics) }
+        var lineMode by remember { mutableStateOf(false) }
+        var searchQuery by remember(song.id) { mutableStateOf(song.title) }
+        var onlineResults by remember { mutableStateOf<List<OnlineSongResult>>(emptyList()) }
+        var fetchingOnline by remember { mutableStateOf(false) }
+        var fetchMessage by remember { mutableStateOf<String?>(null) }
+
+        AlertDialog(
+            onDismissRequest = { lyricsEditorSong = null },
+            containerColor = SlateCard,
+            title = {
+                Column {
+                    Text("Lyrics • ${song.title}", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Edit, reorder, or fetch synced LRC lyrics", color = TextSecondary, fontSize = 12.sp)
+                }
+            },
+            text = {
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // Online Lyrics Fetcher (LRCLIB)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            label = { Text("Search Online Lyrics", fontSize = 12.sp) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            enabled = !fetchingOnline && searchQuery.isNotBlank(),
+                            onClick = {
+                                fetchingOnline = true
+                                fetchMessage = null
+                                scope.launch {
+                                    OnlineSongsClient.searchSongs(searchQuery)
+                                        .onSuccess { list ->
+                                            onlineResults = list
+                                            fetchMessage = if (list.isEmpty()) "No online lyrics found for "$searchQuery"" else "${list.size} matches found — tap to load"
+                                        }
+                                        .onFailure { err ->
+                                            fetchMessage = "Offline or lookup failed: ${err.message ?: "network error"}"
+                                        }
+                                    fetchingOnline = false
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Text(if (fetchingOnline) "..." else "Fetch", fontSize = 12.sp)
+                        }
+                    }
+
+                    fetchMessage?.let { msg ->
+                        Text(msg, color = ChoirCobalt, fontSize = 11.5.sp)
+                    }
+
+                    if (onlineResults.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            onlineResults.take(4).forEach { res ->
+                                val hasSynced = res.syncedLyrics.isNotBlank()
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = SlateElevated,
+                                    border = BorderStroke(1.dp, SubtleHairline),
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        lyricsText = if (hasSynced) res.syncedLyrics else res.plainLyrics
+                                        onlineResults = emptyList()
+                                        fetchMessage = if (hasSynced) "Loaded synced LRC lyrics from ${res.artist}" else "Loaded lyrics from ${res.artist}"
+                                    }
+                                ) {
+                                    Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(res.title, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(res.artist.ifBlank { "Unknown Artist" }, color = TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        Surface(shape = RoundedCornerShape(6.dp), color = if (hasSynced) ChoirCobalt.copy(alpha = 0.2f) else SlateCard) {
+                                            Text(
+                                                if (hasSynced) "SYNCED LRC" else "PLAIN",
+                                                color = if (hasSynced) ChoirCobalt else TextTertiary,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Mode switcher: Full Text vs Line-by-Line Reorder
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = !lineMode, onClick = { lineMode = false }, label = { Text("Full Text / LRC", fontSize = 12.sp) })
+                        FilterChip(selected = lineMode, onClick = { lineMode = true }, label = { Text("Line-by-Line", fontSize = 12.sp) })
+                    }
+
+                    if (!lineMode) {
+                        OutlinedTextField(
+                            value = lyricsText,
+                            onValueChange = { lyricsText = it },
+                            label = { Text("Lyrics (supports [mm:ss.xx] LRC timestamps)") },
+                            minLines = 8,
+                            maxLines = 14,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        val editableLines = remember(lyricsText) {
+                            if (lyricsText.isEmpty()) mutableListOf("") else lyricsText.lines().toMutableList()
+                        }
+                        fun commitLines(updated: List<String>) {
+                            lyricsText = updated.joinToString("\n")
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            editableLines.forEachIndexed { idx, lineText ->
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    OutlinedTextField(
+                                        value = lineText,
+                                        onValueChange = { v ->
+                                            val next = editableLines.toMutableList()
+                                            next[idx] = v
+                                            commitLines(next)
+                                        },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        enabled = idx > 0,
+                                        onClick = {
+                                            val next = editableLines.toMutableList()
+                                            val tmp = next[idx - 1]; next[idx - 1] = next[idx]; next[idx] = tmp
+                                            commitLines(next)
+                                        },
+                                        modifier = Modifier.size(28.dp)
+                                    ) { Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Up", tint = TextSecondary, modifier = Modifier.size(16.dp)) }
+                                    IconButton(
+                                        enabled = idx < editableLines.lastIndex,
+                                        onClick = {
+                                            val next = editableLines.toMutableList()
+                                            val tmp = next[idx + 1]; next[idx + 1] = next[idx]; next[idx] = tmp
+                                            commitLines(next)
+                                        },
+                                        modifier = Modifier.size(28.dp)
+                                    ) { Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Down", tint = TextSecondary, modifier = Modifier.size(16.dp)) }
+                                    IconButton(
+                                        onClick = {
+                                            val next = editableLines.toMutableList()
+                                            next.removeAt(idx)
+                                            commitLines(next)
+                                        },
+                                        modifier = Modifier.size(28.dp)
+                                    ) { Icon(Icons.Default.Close, contentDescription = "Delete", tint = TextTertiary, modifier = Modifier.size(15.dp)) }
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { commitLines(editableLines + "") },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Add Line", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onApplyJson(VesperNative.setChoirSongLyrics(song.id, lyricsText.trim()))
+                    statusBanner = "Saved lyrics for ${song.title} & synced to singers"
+                    lyricsEditorSong = null
+                }) { Text("Save Lyrics") }
+            },
+            dismissButton = {
+                TextButton(onClick = { lyricsEditorSong = null }) { Text("Cancel") }
+            }
         )
     }
 }

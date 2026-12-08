@@ -8,7 +8,7 @@ import java.net.NetworkInterface
 val VOCAL_ROLES = listOf("Full Mix", "Soprano", "Alto", "Tenor", "Bass", "Accompaniment", "Click Track")
 
 data class VerseUi(val id: String, val translation: String, val reference: String, val text: String)
-data class SlideUi(val title: String, val subtitle: String, val pages: List<String>, val currentPage: Int)
+data class SlideUi(val title: String, val subtitle: String, val pages: List<String>, val currentPage: Int, val sourceKind: String = "SCRIPTURE")
 data class ServiceUi(val id: String, val kind: String, val title: String, val subtitle: String, val body: String)
 data class HymnUi(val id: String, val title: String, val author: String, val body: String)
 
@@ -29,6 +29,7 @@ data class ChoirSongUi(
     val keySignature: String,
     val bpm: Int,
     val youtubeRefUrl: String,
+    val lyrics: String = "",
     val tracks: List<ChoirTrackUi>
 )
 
@@ -70,6 +71,10 @@ data class VesperUiState(
     val liveSlide: SlideUi? = null,
     val scalePercent: Int = 100,
     val themeId: String = "obsidian",
+    val fontFamily: String = "serif",
+    val fontWeight: String = "normal",
+    val textAlign: String = "center",
+    val lineSpacingPct: Int = 135,
     val serviceOrder: List<ServiceUi> = emptyList(),
     val hymns: List<HymnUi> = emptyList(),
     val noteTitle: String = "",
@@ -86,7 +91,7 @@ fun parseSlide(obj: JSONObject?): SlideUi? {
     if (obj == null) return null
     val pagesArr = obj.optJSONArray("pages") ?: JSONArray()
     val pages = (0 until pagesArr.length()).map { pagesArr.optString(it) }
-    return SlideUi(obj.optString("title"), obj.optString("subtitle"), pages, obj.optInt("current_page", 0))
+    return SlideUi(obj.optString("title"), obj.optString("subtitle"), pages, obj.optInt("current_page", 0), obj.optString("source_kind", "SCRIPTURE"))
 }
 
 fun parseState(raw: String): VesperUiState {
@@ -122,6 +127,10 @@ fun parseState(raw: String): VesperUiState {
         liveSlide = parseSlide(liveObj?.optJSONObject("slide")),
         scalePercent = liveObj?.optInt("scale_percent", 100) ?: 100,
         themeId = liveObj?.optString("theme_id", "obsidian") ?: "obsidian",
+        fontFamily = liveObj?.optString("font_family", "serif") ?: "serif",
+        fontWeight = liveObj?.optString("font_weight", "normal") ?: "normal",
+        textAlign = liveObj?.optString("text_align", "center") ?: "center",
+        lineSpacingPct = liveObj?.optInt("line_spacing_pct", 135) ?: 135,
         serviceOrder = (0 until svcArr.length()).map { i ->
             val o = svcArr.getJSONObject(i)
             ServiceUi(o.optString("id"), o.optString("kind"), o.optString("title"), o.optString("subtitle"), o.optString("body"))

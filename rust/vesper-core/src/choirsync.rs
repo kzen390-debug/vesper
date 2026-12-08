@@ -40,6 +40,8 @@ pub struct ChoirSong {
     pub key_signature: String,
     pub bpm: u32,
     pub youtube_ref_url: String,
+    #[serde(default)]
+    pub lyrics: String,
     pub tracks: Vec<ChoirTrack>,
 }
 
@@ -231,6 +233,7 @@ pub fn default_choir_songs(data_dir: Option<&Path>) -> Vec<ChoirSong> {
             key_signature: "G Major".to_string(),
             bpm: 72,
             youtube_ref_url: String::new(),
+            lyrics: String::new(),
             tracks: demo_tracks,
         },
         ChoirSong {
@@ -239,6 +242,7 @@ pub fn default_choir_songs(data_dir: Option<&Path>) -> Vec<ChoirSong> {
             key_signature: "F Major".to_string(),
             bpm: 72,
             youtube_ref_url: String::new(),
+            lyrics: String::new(),
             tracks: vec![],
         },
     ]
@@ -421,10 +425,12 @@ pub fn start_host_services(
                     } else {
                         let payload = {
                             let s = sess_tcp.lock().ok().map(|g| g.clone()).unwrap_or_default();
-                            let active_tracks: Vec<serde_json::Value> = songs_ref
+                            let active_song_opt = songs_ref
                                 .lock()
                                 .ok()
-                                .and_then(|songs| songs.iter().find(|x| x.id == s.active_song_id).cloned())
+                                .and_then(|songs| songs.iter().find(|x| x.id == s.active_song_id).cloned());
+                            let active_song_lyrics = active_song_opt.as_ref().map(|x| x.lyrics.clone()).unwrap_or_default();
+                            let active_tracks: Vec<serde_json::Value> = active_song_opt
                                 .map(|song| {
                                     song.tracks.into_iter().map(|t| serde_json::json!({
                                         "id": t.id,
@@ -443,6 +449,7 @@ pub fn start_host_services(
                                 "fresh_track_distributed": s.fresh_track_distributed,
                                 "active_song_id": s.active_song_id,
                                 "active_song_title": s.active_song_title,
+                                "active_song_lyrics": active_song_lyrics,
                                 "is_playing": s.is_playing,
                                 "start_at_host_ms": s.start_at_host_ms,
                                 "start_position_ms": s.start_position_ms,
