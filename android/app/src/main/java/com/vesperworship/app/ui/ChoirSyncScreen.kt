@@ -23,6 +23,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -39,6 +40,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -50,12 +52,11 @@ fun ChoirSyncScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    // Distinct role view: HOST (Director Console) vs LISTENER (Singer Console)
     var viewMode by remember { mutableStateOf(if (state.choirSession.mode == "LISTENER") "LISTENER" else "HOST") }
     var confirmExit by remember { mutableStateOf(false) }
 
     // Host state
-    var hostTab by remember { mutableIntStateOf(0) } // 0=Tracks, 1=Members, 2=Sync
+    var hostTab by remember { mutableIntStateOf(0) }
     var hostMonitorRole by remember { mutableStateOf("Full Mix") }
     var hostSyncPlaying by remember { mutableStateOf(false) }
     var showNewSongDialog by remember { mutableStateOf(false) }
@@ -72,65 +73,106 @@ fun ChoirSyncScreen(
     var clockOffsetMs by remember { mutableLongStateOf(0L) }
     var rttMs by remember { mutableLongStateOf(0L) }
     var remoteSession by remember { mutableStateOf<RemoteSessionSnapshot?>(null) }
-    var downloadedTrackId by remember { mutableStateOf<String?>(null) }
-    var downloadedTrackPath by remember { mutableStateOf<String?>(null) }
+    var lastSeenRev by remember { mutableLongStateOf(-1L) }
+    var lastAssignedRole by remember { mutableStateOf("") }
+    var cachedTrackKey by remember { mutableStateOf<String?>(null) }
+    var cachedTrackPath by remember { mutableStateOf<String?>(null) }
     var lastScheduledStartMs by remember { mutableLongStateOf(0L) }
     var listenerPlaying by remember { mutableStateOf(false) }
+    var listenerReadiness by remember { mutableStateOf("Assigned") }
 
-    // Poll Host member list when hosting
+    // Poll Host member list while hosting
     LaunchedEffect(state.choirSession.mode) {
         while (state.choirSession.mode == "HOST") {
-            delay(1500)
+            delay(1000)
             onApplyJson(VesperNative.getStateJson())
         }
     }
 
-    // Listener sync loop: polls Host, downloads assigned vocal part, starts playback at exact scheduled wall-clock ms
+    // Singer diff/fetch + SHA verification + bar-boundary mid-song rejoin
     LaunchedEffect(connectedHostIp, connectedHostPort, state.choirSession.calibrationOffsetMs) {
         val ip = connectedHostIp ?: return@LaunchedEffect
         while (connectedHostIp == ip) {
             ChoirSyncListenerClient.pollSession(ip, connectedHostPort, memberId, preferredRole)
                 .onSuccess { snap ->
                     remoteSession = snap
-                    // Pick track matching Host's assigned role, fallback to Full Mix
-                    val matchingTrack = snap.activeTracks.firstOrNull { it.role.equals(snap.assignedRole, ignoreCase = true) }
-                        ?: snap.activeTracks.firstOrNull { it.role.equals("Full Mix", ignoreCase = true) }
-                        ?: snap.activeTracks.firstOrNull()
+                    val roleChanged = snap.assignedRole != lastAssignedRole
+                    val revChanged = snap.manifestRev != lastSeenRev
 
-                    if (matchingTrack != null && matchingTrack.id != downloadedTrackId) {
-                        ChoirSyncListenerClient.downloadTrackFromHost(context, ip, connectedHostPort, matchingTrack.id)
-                            .onSuccess { path ->
-                                downloadedTrackId = matchingTrack.id
-                                downloadedTrackPath = path
+                    if (revChanged || roleChanged) {
+                        lastSeenRev = snap.manifestRev
+                        lastAssignedRole = snap.assignedRole
+                        val matchingTrack = snap.activeTracks.firstOrNull { it.role.equals(snap.assignedRole, ignoreCase = true) }
+                            ?: snap.activeTracks.firstOrNull { it.role.equals("Full Mix", ignoreCase = true) }
+                            ?: snap.activeTracks.firstOrNull()
+
+                        if (matchingTrack != null) {
+                            val key = "${matchingTrack.id}:${matchingTrack.sha256}"
+                            if (key != cachedTrackKey) {
+                                listenerReadiness = "Fetching"
+                                ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, "Fetching")
+                                ChoirSyncListenerClient.ensureTrackCachedVerified(context, ip, connectedHostPort, matchingTrack)
+                                    .onSuccess { path ->
+                                        cachedTrackKey = key
+                                        cachedTrackPath = path
+                                        listenerReadiness = "Ready"
+                                        ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, "Ready")
+                                        // Mid-song reassignment: rejoin at next 2000ms bar boundary, keeping old file cached
+                                        if (snap.isPlaying && roleChanged && listenerPlaying && snap.startAtHostMs > 0L) {
+                                            val barMs = 2000L
+                                            val hostNow = System.currentTimeMillis() + clockOffsetMs
+                                            val elapsed = (hostNow - snap.startAtHostMs).coerceAtLeast(0L)
+                                            val nextBarElapsed = ((elapsed / barMs) + 1L) * barMs
+                                            val wait = nextBarElapsed - elapsed
+                                            if (wait > 0) delay(wait)
+                                            val ok = VesperAudioManager.playTrack(path) { listenerPlaying = false }
+                                            if (ok) {
+                                                VesperAudioManager.seekTo(nextBarElapsed.toInt())
+                                                listenerPlaying = true
+                                                listenerReadiness = "Playing"
+                                                ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, "Playing")
+                                            }
+                                        }
+                                    }
+                                    .onFailure {
+                                        listenerReadiness = "Assigned"
+                                        ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, "Assigned")
+                                    }
+                            } else {
+                                listenerReadiness = if (listenerPlaying) "Playing" else "Ready"
+                                ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, listenerReadiness)
                             }
+                        }
                     }
 
                     if (snap.isPlaying && snap.startAtHostMs > 0L && snap.startAtHostMs != lastScheduledStartMs) {
-                        val path = downloadedTrackPath
+                        val path = cachedTrackPath
                         if (path != null) {
                             lastScheduledStartMs = snap.startAtHostMs
-                            // Convert Host start timestamp to local wall-clock time + calibration offset
                             val localStartMs = snap.startAtHostMs - clockOffsetMs + state.choirSession.calibrationOffsetMs
                             val waitMs = localStartMs - System.currentTimeMillis()
-                            if (waitMs > 0) {
-                                delay(waitMs)
-                            }
+                            if (waitMs > 0) delay(waitMs)
                             if (connectedHostIp == ip && remoteSession?.isPlaying == true) {
                                 val ok = VesperAudioManager.playTrack(path) { listenerPlaying = false }
                                 if (ok && waitMs < -40) {
-                                    // Catch up if we joined slightly after start
                                     VesperAudioManager.seekTo((-waitMs).toInt())
                                 }
                                 listenerPlaying = ok
+                                if (ok) {
+                                    listenerReadiness = "Playing"
+                                    ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, "Playing")
+                                }
                             }
                         }
                     } else if (!snap.isPlaying && listenerPlaying) {
                         VesperAudioManager.stop()
                         listenerPlaying = false
                         lastScheduledStartMs = 0L
+                        listenerReadiness = if (cachedTrackPath != null) "Ready" else "Assigned"
+                        ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, listenerReadiness)
                     }
                 }
-            delay(450)
+            delay(400)
         }
     }
 
@@ -170,7 +212,6 @@ fun ChoirSyncScreen(
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                // Distinct Host vs Join (Listener) Mode Selector
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     SegmentedButton(
                         selected = viewMode == "HOST",
@@ -229,13 +270,41 @@ fun ChoirSyncScreen(
             }
 
             if (viewMode == "HOST") {
-                // ================= DIRECTOR HOST CONSOLE =================
                 val lanIp = remember { wifiOrHotspotLanIp() }
                 val isHosting = state.choirSession.mode == "HOST"
                 val activeSong = state.choirSongs.firstOrNull { it.id == state.choirSession.activeSongId }
                     ?: state.choirSongs.firstOrNull()
 
-                // Master Host Broadcast & Start Sync Card
+                val members = state.choirSession.members
+                val readyCount = members.count { it.readiness == "Ready" || it.readiness == "Playing" }
+                val allReady = members.isEmpty() || readyCount == members.size
+                val leadTimeMs = if (state.choirSession.freshTrackDistributed) 2500L else 1200L
+
+                fun triggerHostSync(song: ChoirSongUi) {
+                    val track = song.tracks.firstOrNull { it.role.equals(hostMonitorRole, ignoreCase = true) }
+                        ?: song.tracks.firstOrNull()
+                    if (track == null) {
+                        statusBanner = "Add at least one audio track to ${song.title} first."
+                        return
+                    }
+                    if (!isHosting) {
+                        onApplyJson(VesperNative.setChoirSessionMode("HOST", "Vesper Choir Host"))
+                    }
+                    val startAt = System.currentTimeMillis() + leadTimeMs
+                    onApplyJson(VesperNative.setHostPlayback(true, startAt, 0L))
+                    statusBanner = "Scheduled Start Sync in ${leadTimeMs / 1000.0}s (${track.role})..."
+                    scope.launch {
+                        val wait = startAt - System.currentTimeMillis()
+                        if (wait > 0) delay(wait)
+                        val ok = VesperAudioManager.playTrack(track.localPath) {
+                            hostSyncPlaying = false
+                            onApplyJson(VesperNative.setHostPlayback(false, 0L, 0L))
+                        }
+                        hostSyncPlaying = ok
+                        if (!ok) statusBanner = "Could not play ${track.label}"
+                    }
+                }
+
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = if (isHosting) ChoirCobaltSurface else SlateCard,
@@ -246,10 +315,10 @@ fun ChoirSyncScreen(
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    if (isHosting) "HOST LIVE • $lanIp:${state.choirSession.hostPort}" else "Host Server Offline",
+                                    if (isHosting) "HOST LIVE • $lanIp:${state.choirSession.hostPort} (rev ${state.manifestRev})" else "Host Server Offline",
                                     color = if (isHosting) ChoirCobalt else TextSecondary,
                                     fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.sp,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
@@ -270,54 +339,36 @@ fun ChoirSyncScreen(
                             )
                         }
 
-                        // Host monitor part selector
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
+                        if (members.isNotEmpty()) {
+                            Text(
+                                if (allReady) "$readyCount of ${members.size} ready" else "$readyCount of ${members.size} ready — waiting for singers",
+                                color = if (allReady) ChoirCobalt else StandbyAmber,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+
+                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             VOCAL_ROLES.take(5).forEach { role ->
-                                FilterChip(
-                                    selected = hostMonitorRole == role,
-                                    onClick = { hostMonitorRole = role },
-                                    label = { Text(role, fontSize = 11.sp) }
-                                )
+                                FilterChip(selected = hostMonitorRole == role, onClick = { hostMonitorRole = role }, label = { Text(role, fontSize = 11.sp) })
                             }
                         }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             Button(
-                                onClick = {
-                                    val song = activeSong ?: return@Button
-                                    val track = song.tracks.firstOrNull { it.role.equals(hostMonitorRole, ignoreCase = true) }
-                                        ?: song.tracks.firstOrNull()
-                                    if (track == null) {
-                                        statusBanner = "Add at least one audio track to ${song.title} first."
-                                        return@Button
-                                    }
-                                    if (!isHosting) {
-                                        onApplyJson(VesperNative.setChoirSessionMode("HOST", "Vesper Choir Host"))
-                                    }
-                                    // Schedule start 1200ms in the future so all Listeners trigger at the exact same millisecond
-                                    val startAt = System.currentTimeMillis() + 1200L
-                                    onApplyJson(VesperNative.setHostPlayback(true, startAt, 0L))
-                                    statusBanner = "Starting synchronized playback in 1.2s (${track.role})..."
-                                    scope.launch {
-                                        val wait = startAt - System.currentTimeMillis()
-                                        if (wait > 0) delay(wait)
-                                        val ok = VesperAudioManager.playTrack(track.localPath) {
-                                            hostSyncPlaying = false
-                                            onApplyJson(VesperNative.setHostPlayback(false, 0L, 0L))
-                                        }
-                                        hostSyncPlaying = ok
-                                        if (!ok) statusBanner = "Could not play ${track.label}"
-                                    }
-                                },
+                                onClick = { activeSong?.let { triggerHostSync(it) } },
+                                enabled = allReady && activeSong != null,
                                 colors = ButtonDefaults.buttonColors(containerColor = ChoirCobalt, contentColor = TextPrimary),
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Start Sync", fontSize = 13.sp)
+                            }
+                            if (!allReady && activeSong != null) {
+                                OutlinedButton(onClick = { triggerHostSync(activeSong) }) {
+                                    Text("Start anyway", fontSize = 12.sp, color = StandbyAmber)
+                                }
                             }
                             OutlinedButton(
                                 onClick = {
@@ -336,13 +387,10 @@ fun ChoirSyncScreen(
                 }
 
                 Spacer(Modifier.height(10.dp))
-
-                // Host sub-tabs: Songs & Parts | Choir Members
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = hostTab == 0, onClick = { hostTab = 0 }, label = { Text("Songs & Parts (${state.choirSongs.size})") })
-                    FilterChip(selected = hostTab == 1, onClick = { hostTab = 1 }, label = { Text("Members (${state.choirSession.members.size})") })
+                    FilterChip(selected = hostTab == 1, onClick = { hostTab = 1 }, label = { Text("Members (${members.size})") })
                 }
-
                 Spacer(Modifier.height(8.dp))
 
                 if (hostTab == 0) {
@@ -370,9 +418,7 @@ fun ChoirSyncScreen(
                                             Text(song.title, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                                             Text("${song.keySignature} · ${song.bpm} BPM · ${song.tracks.size} parts", color = TextSecondary, fontSize = 12.sp)
                                         }
-                                        if (isSelectedSong) {
-                                            Text("ACTIVE", color = ChoirCobalt, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                        }
+                                        if (isSelectedSong) Text("ACTIVE", color = ChoirCobalt, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                     }
 
                                     song.tracks.forEach { track ->
@@ -382,11 +428,15 @@ fun ChoirSyncScreen(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.SpaceBetween
                                             ) {
-                                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                                    Box(Modifier.clip(RoundedCornerShape(5.dp)).background(ChoirCobalt.copy(alpha = 0.2f)).padding(horizontal = 7.dp, vertical = 2.dp)) {
-                                                        Text(track.role, color = ChoirCobalt, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                                Column(Modifier.weight(1f)) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Box(Modifier.clip(RoundedCornerShape(5.dp)).background(ChoirCobalt.copy(alpha = 0.2f)).padding(horizontal = 7.dp, vertical = 2.dp)) {
+                                                            Text(track.role, color = ChoirCobalt, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                                        }
+                                                        Spacer(Modifier.width(6.dp))
+                                                        Text(track.sourceLabel, color = TextTertiary, fontSize = 10.sp)
                                                     }
-                                                    Spacer(Modifier.width(8.dp))
+                                                    Spacer(Modifier.height(2.dp))
                                                     Text(track.label, color = TextPrimary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 }
                                                 Row {
@@ -409,7 +459,7 @@ fun ChoirSyncScreen(
                                         OutlinedButton(onClick = { trackTargetSong = song }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
                                             Icon(Icons.Default.LibraryMusic, contentDescription = null, modifier = Modifier.size(14.dp))
                                             Spacer(Modifier.width(5.dp))
-                                            Text("Add Vocal Track", fontSize = 12.sp)
+                                            Text("Import Audio", fontSize = 12.sp)
                                         }
                                         if (song.youtubeRefUrl.isNotBlank()) {
                                             TextButton(onClick = {
@@ -422,8 +472,7 @@ fun ChoirSyncScreen(
                         }
                     }
                 } else {
-                    // Members tab: Host assigns each connected singer's vocal part
-                    if (state.choirSession.members.isEmpty()) {
+                    if (members.isEmpty()) {
                         Surface(shape = RoundedCornerShape(14.dp), color = SlateCard, border = BorderStroke(1.dp, SubtleHairline), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text("No singers connected yet", color = TextPrimary, fontWeight = FontWeight.SemiBold)
@@ -432,12 +481,17 @@ fun ChoirSyncScreen(
                         }
                     } else {
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            items(state.choirSession.members, key = { it.id }) { member ->
+                            items(members, key = { it.id }) { member ->
                                 Surface(shape = RoundedCornerShape(14.dp), color = SlateCard, border = BorderStroke(1.dp, SubtleHairline), modifier = Modifier.fillMaxWidth()) {
                                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                             Text(member.name, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                                            Text("Assigned: ${member.assignedRole}", color = ChoirCobalt, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            Text(
+                                                "${member.assignedRole} • ${member.readiness}",
+                                                color = if (member.readiness == "Ready" || member.readiness == "Playing") ChoirCobalt else StandbyAmber,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
                                         }
                                         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             VOCAL_ROLES.take(6).forEach { role ->
@@ -455,7 +509,7 @@ fun ChoirSyncScreen(
                     }
                 }
             } else {
-                // ================= SINGER LISTENER CONSOLE =================
+                // Singer Listener Console
                 if (connectedHostIp == null) {
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         item {
@@ -524,13 +578,7 @@ fun ChoirSyncScreen(
                             Surface(shape = RoundedCornerShape(16.dp), color = SlateCard, border = BorderStroke(1.dp, SubtleHairline), modifier = Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text("Manual Join by Host IP", color = TextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                    OutlinedTextField(
-                                        value = manualHostIp,
-                                        onValueChange = { manualHostIp = it },
-                                        placeholder = { Text("e.g. 192.168.43.1") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
+                                    OutlinedTextField(value = manualHostIp, onValueChange = { manualHostIp = it }, placeholder = { Text("e.g. 192.168.43.1") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                                     OutlinedButton(
                                         onClick = {
                                             val ip = manualHostIp.trim()
@@ -557,7 +605,6 @@ fun ChoirSyncScreen(
                         }
                     }
                 } else {
-                    // Connected Singer Stage View
                     val snap = remoteSession
                     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         Surface(
@@ -585,10 +632,11 @@ fun ChoirSyncScreen(
                                     Box(Modifier.size(9.dp).clip(CircleShape).background(if (listenerPlaying) LiveRed else StandbyAmber))
                                     Spacer(Modifier.width(8.dp))
                                     Text(
-                                        when {
-                                            listenerPlaying -> "PLAYING IN SYNC WITH HOST"
-                                            downloadedTrackPath != null -> "READY — Waiting for Host to press Start Sync"
-                                            else -> "Downloading your part from Host..."
+                                        when (listenerReadiness) {
+                                            "Playing" -> "PLAYING IN SYNC WITH HOST"
+                                            "Ready" -> "READY (SHA-256 VERIFIED) — Waiting for Host"
+                                            "Fetching" -> "Fetching your part from Host..."
+                                            else -> "Assigned — Syncing manifest..."
                                         },
                                         color = TextPrimary,
                                         fontSize = 13.sp,
@@ -596,7 +644,7 @@ fun ChoirSyncScreen(
                                     )
                                 }
                                 Text(
-                                    "Host: $connectedHostIp • RTT ${rttMs}ms • Offset ${if (clockOffsetMs >= 0) "+" else ""}${clockOffsetMs}ms",
+                                    "Host: $connectedHostIp • RTT ${rttMs}ms • Rev ${snap?.manifestRev ?: 1}",
                                     color = TextSecondary,
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = 11.sp
@@ -624,9 +672,10 @@ fun ChoirSyncScreen(
                             onClick = {
                                 connectedHostIp = null
                                 remoteSession = null
-                                downloadedTrackId = null
-                                downloadedTrackPath = null
+                                cachedTrackKey = null
+                                cachedTrackPath = null
                                 lastScheduledStartMs = 0L
+                                lastSeenRev = -1L
                                 VesperAudioManager.stop()
                                 listenerPlaying = false
                             },
@@ -672,11 +721,46 @@ fun ChoirSyncScreen(
         )
     }
 
+    // Import Audio Dialog with YouTube Tab + File / Direct URL Tab
     trackTargetSong?.let { song ->
-        var selectedRole by remember { mutableStateOf("Tenor") }
-        var audioUrl by remember { mutableStateOf("") }
+        val clipboard = LocalClipboardManager.current
+        var importTab by remember { mutableIntStateOf(0) } // 0=YouTube, 1=File/URL
+        var selectedRole by remember { mutableStateOf(hostMonitorRole) }
+        var ytUrl by remember { mutableStateOf("") }
+        var directUrl by remember { mutableStateOf("") }
+
+        var ytRunning by remember { mutableStateOf(false) }
+        var ytStage by remember { mutableStateOf("") }
+        var ytBytesDone by remember { mutableLongStateOf(0L) }
+        var ytBytesTotal by remember { mutableLongStateOf(0L) }
+        var ytError by remember { mutableStateOf<String?>(null) }
+
         var dlProgress by remember { mutableStateOf<Float?>(null) }
         var dlError by remember { mutableStateOf<String?>(null) }
+
+        LaunchedEffect(ytRunning) {
+            while (ytRunning) {
+                val st = runCatching { JSONObject(VesperNative.getIngestStatusJson()) }.getOrNull()
+                if (st != null) {
+                    val running = st.optBoolean("running", false)
+                    ytStage = st.optString("stage", "")
+                    ytBytesDone = st.optLong("bytes_done", 0L)
+                    ytBytesTotal = st.optLong("bytes_total", 0L)
+                    val err = st.optString("error", "")
+                    if (!running) {
+                        ytRunning = false
+                        if (err.isNotBlank()) {
+                            ytError = err
+                        } else if (ytStage == "Done") {
+                            onApplyJson(VesperNative.getStateJson())
+                            statusBanner = "Imported ${st.optString("completed_title", "track")} ($selectedRole)"
+                            trackTargetSong = null
+                        }
+                    }
+                }
+                delay(250)
+            }
+        }
 
         val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) {
@@ -684,7 +768,7 @@ fun ChoirSyncScreen(
                     VesperAudioManager.importLocalAudio(context, uri, selectedRole)
                         .onSuccess { (name, path) ->
                             onApplyJson(VesperNative.addChoirTrack(song.id, selectedRole, name, path, ""))
-                            statusBanner = "Added $selectedRole track ($name) to ${song.title}"
+                            statusBanner = "Added $selectedRole track ($name)"
                             trackTargetSong = null
                         }
                         .onFailure { dlError = it.message }
@@ -693,69 +777,149 @@ fun ChoirSyncScreen(
         }
 
         AlertDialog(
-            onDismissRequest = { trackTargetSong = null },
+            onDismissRequest = {
+                if (ytRunning) VesperNative.cancelIngest()
+                trackTargetSong = null
+            },
             containerColor = SlateCard,
-            title = { Text("Add Vocal Track • ${song.title}", color = TextPrimary, fontSize = 17.sp) },
+            title = { Text("Import Audio • ${song.title}", color = TextPrimary, fontSize = 17.sp) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        SegmentedButton(
+                            selected = importTab == 0,
+                            onClick = { importTab = 0 },
+                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                            label = { Text("YouTube", fontSize = 12.sp) }
+                        )
+                        SegmentedButton(
+                            selected = importTab == 1,
+                            onClick = { importTab = 1 },
+                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                            label = { Text("File / URL", fontSize = 12.sp) }
+                        )
+                    }
+
                     Text("Vocal Part Role:", color = TextSecondary, fontSize = 12.sp)
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         VOCAL_ROLES.forEach { role ->
-                            FilterChip(selected = selectedRole == role, onClick = { selectedRole = role }, label = { Text(role, fontSize = 12.sp) })
+                            FilterChip(selected = selectedRole == role, onClick = { selectedRole = role }, label = { Text(role, fontSize = 11.sp) })
                         }
                     }
-                    Button(
-                        onClick = { filePicker.launch(arrayOf("audio/*")) },
-                        colors = ButtonDefaults.buttonColors(containerColor = ChoirCobalt),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.AudioFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Import Audio (.mp3 / .m4a / .wav)")
+
+                    if (importTab == 0) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedTextField(
+                                value = ytUrl,
+                                onValueChange = { ytUrl = it; ytError = null },
+                                label = { Text("YouTube URL or Video ID") },
+                                singleLine = true,
+                                enabled = !ytRunning,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    clipboard.getText()?.text?.let { ytUrl = it; ytError = null }
+                                },
+                                enabled = !ytRunning,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp)
+                            ) { Text("Paste", fontSize = 12.sp) }
+                        }
+                        if (ytRunning) {
+                            Text(
+                                if (ytStage == "Downloading" && ytBytesTotal > 0)
+                                    "Downloading… ${ytBytesDone / 1024} / ${ytBytesTotal / 1024} KB"
+                                else if (ytStage == "Downloading")
+                                    "Downloading… ${ytBytesDone / 1024} KB"
+                                else "Resolving…",
+                                color = ChoirCobalt,
+                                fontSize = 12.sp
+                            )
+                            if (ytStage == "Downloading" && ytBytesTotal > 0) {
+                                LinearProgressIndicator(
+                                    progress = { (ytBytesDone.toFloat() / ytBytesTotal.toFloat()).coerceIn(0f, 1f) },
+                                    color = ChoirCobalt,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            } else {
+                                LinearProgressIndicator(color = ChoirCobalt, modifier = Modifier.fillMaxWidth())
+                            }
+                        }
+                        ytError?.let { Text(it, color = LiveRed, fontSize = 12.sp) }
+                    } else {
+                        Button(
+                            onClick = { filePicker.launch(arrayOf("audio/*")) },
+                            colors = ButtonDefaults.buttonColors(containerColor = ChoirCobalt),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.AudioFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Pick Local Audio (.mp3 / .m4a / .wav)")
+                        }
+                        OutlinedTextField(
+                            value = directUrl,
+                            onValueChange = { directUrl = it; dlError = null },
+                            label = { Text("Direct Audio URL") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (dlProgress != null) {
+                            LinearProgressIndicator(progress = { dlProgress!! }, color = ChoirCobalt, modifier = Modifier.fillMaxWidth())
+                        }
+                        dlError?.let { Text(it, color = LiveRed, fontSize = 12.sp) }
                     }
-                    HorizontalDivider(color = SubtleHairline)
-                    OutlinedTextField(
-                        value = audioUrl,
-                        onValueChange = { audioUrl = it; dlError = null },
-                        label = { Text("Direct Audio URL (.mp3/.wav/.m4a)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (dlProgress != null) {
-                        LinearProgressIndicator(progress = { dlProgress!! }, color = ChoirCobalt, modifier = Modifier.fillMaxWidth())
-                    }
-                    dlError?.let { Text(it, color = LiveRed, fontSize = 12.sp) }
                 }
             },
             confirmButton = {
-                if (audioUrl.isNotBlank()) {
+                if (importTab == 0) {
+                    if (ytRunning) {
+                        OutlinedButton(onClick = {
+                            VesperNative.cancelIngest()
+                            ytRunning = false
+                            ytError = "Import cancelled"
+                        }) { Text("Cancel", color = LiveRed) }
+                    } else {
+                        Button(
+                            onClick = {
+                                if (ytUrl.isBlank()) {
+                                    ytError = "Please paste a YouTube URL or video ID"
+                                } else {
+                                    ytError = null
+                                    ytStage = "Resolving"
+                                    ytRunning = true
+                                    VesperNative.startYouTubeIngest(song.id, selectedRole, ytUrl.trim())
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = ChoirCobalt)
+                        ) { Text("Import") }
+                    }
+                } else if (directUrl.isNotBlank()) {
                     Button(
                         onClick = {
-                            if (VesperAudioManager.isYouTubeUrl(audioUrl)) {
-                                onApplyJson(VesperNative.upsertChoirSong(song.id, song.title, song.keySignature, song.bpm, audioUrl.trim()))
-                                statusBanner = "Saved YouTube reference link. Import a local audio file or direct .mp3/.wav URL for offline ChoirSync."
-                                trackTargetSong = null
-                            } else {
-                                scope.launch {
-                                    dlProgress = 0f
-                                    VesperAudioManager.downloadDirectAudioUrl(context, audioUrl, selectedRole) { dlProgress = it }
-                                        .onSuccess { (name, path) ->
-                                            onApplyJson(VesperNative.addChoirTrack(song.id, selectedRole, name, path, audioUrl.trim()))
-                                            statusBanner = "Downloaded $selectedRole track ($name)"
-                                            trackTargetSong = null
-                                        }
-                                        .onFailure {
-                                            dlProgress = null
-                                            dlError = it.message
-                                        }
-                                }
+                            scope.launch {
+                                dlProgress = 0f
+                                VesperAudioManager.downloadDirectAudioUrl(context, directUrl, selectedRole) { dlProgress = it }
+                                    .onSuccess { (name, path) ->
+                                        onApplyJson(VesperNative.addChoirTrack(song.id, selectedRole, name, path, directUrl.trim()))
+                                        statusBanner = "Downloaded $selectedRole track ($name)"
+                                        trackTargetSong = null
+                                    }
+                                    .onFailure {
+                                        dlProgress = null
+                                        dlError = it.message
+                                    }
                             }
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = ChoirCobalt)
-                    ) { Text(if (VesperAudioManager.isYouTubeUrl(audioUrl)) "Save YouTube Ref" else "Download Audio") }
+                    ) { Text("Download") }
                 }
             },
-            dismissButton = { TextButton(onClick = { trackTargetSong = null }) { Text("Close", color = TextSecondary) } }
+            dismissButton = {
+                TextButton(onClick = {
+                    if (ytRunning) VesperNative.cancelIngest()
+                    trackTargetSong = null
+                }) { Text("Close", color = TextSecondary) }
+            }
         )
     }
 

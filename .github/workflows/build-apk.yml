@@ -75,12 +75,12 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           VERSION_CODE="${{ github.run_number }}"
-          VERSION_NAME="2.1.${{ github.run_number }}"
+          VERSION_NAME="2.2.${{ github.run_number }}"
           gradle assembleRelease -PvesperVersionCode="$VERSION_CODE" -PvesperVersionName="$VERSION_NAME" --no-daemon
 
       - name: Prepare release artifacts & SHA-256
         run: |
-          VERSION_NAME="2.1.${{ github.run_number }}"
+          VERSION_NAME="2.2.${{ github.run_number }}"
           mkdir -p release-out
           cp android/app/build/outputs/apk/release/app-release.apk "release-out/Vesper-v${VERSION_NAME}.apk"
           cp android/app/build/outputs/apk/release/app-release.apk "release-out/Vesper-latest.apk"
@@ -90,15 +90,15 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.1.${{ github.run_number }}
-          name: Vesper v2.1.${{ github.run_number }}
+          tag_name: v2.2.${{ github.run_number }}
+          name: Vesper v2.2.${{ github.run_number }}
           body: |
-            ## Vesper v2.1.${{ github.run_number }}
+            ## Vesper v2.2.${{ github.run_number }}
             - **Production Obsidian Design System:** Dual-mode Home launcher (ChoirSync + Worship Present) + 6 utility tiles (About, Settings, Help, Announcements, Share App, Updates).
             - **ChoirSync Studio:** Multi-part vocal rehearsal (`Full Mix`, `Soprano`, `Alto`, `Tenor`, `Bass`, `Accompaniment`, `Click Track`), local audio import & direct audio URL download, YouTube reference links, Rust UDP (`18764`) LAN host discovery with Wi-Fi/hotspot filtering, and output latency calibration.
             - **Worship Present:** Fixed 16:9 Live Stage preview canvas with `Black · Logo · Live` controls, 5 sanctuary themes, quick-reference Bible parser (`John 3:16-18`, `Rom 8:28`, `1 John 4:8`), Services, Songs, HDMI `Presentation`, and LAN Receiver.
             - **In-App Updater + Persistent Signing:** Updates cleanly in-place over v1.0.1.
           files: |
-            release-out/Vesper-v2.1.${{ github.run_number }}.apk
+            release-out/Vesper-v2.2.${{ github.run_number }}.apk
             release-out/Vesper-latest.apk
             release-out/SHA256SUMS.txt

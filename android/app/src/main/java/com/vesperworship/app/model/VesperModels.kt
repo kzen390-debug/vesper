@@ -17,7 +17,10 @@ data class ChoirTrackUi(
     val role: String,
     val label: String,
     val localPath: String,
-    val sourceUrl: String
+    val sourceUrl: String,
+    val sha256: String = "",
+    val durationMs: Long = 0L,
+    val sourceLabel: String = "Local File"
 )
 
 data class ChoirSongUi(
@@ -39,13 +42,16 @@ data class DiscoveredHostUi(
 data class ChoirMemberUi(
     val id: String,
     val name: String,
-    val assignedRole: String
+    val assignedRole: String,
+    val readiness: String = "Assigned"
 )
 
 data class ChoirSessionUi(
     val mode: String = "IDLE",
     val hostName: String = "Vesper Choir Host",
     val hostPort: Int = 18765,
+    val manifestRev: Long = 1L,
+    val freshTrackDistributed: Boolean = false,
     val activeSongId: String = "cs-doxology",
     val activeSongTitle: String = "Doxology (Old 100th SATB)",
     val isPlaying: Boolean = false,
@@ -57,7 +63,8 @@ data class ChoirSessionUi(
 )
 
 data class VesperUiState(
-    val engineVersion: String = "2.1.0",
+    val engineVersion: String = "2.2.0",
+    val manifestRev: Long = 1L,
     val preview: SlideUi? = null,
     val liveStatus: String = "STANDBY",
     val liveSlide: SlideUi? = null,
@@ -99,11 +106,17 @@ fun parseState(raw: String): VesperUiState {
     val memArr = csSess?.optJSONArray("members") ?: JSONArray()
     val members = (0 until memArr.length()).map { i ->
         val m = memArr.getJSONObject(i)
-        ChoirMemberUi(m.optString("id"), m.optString("name"), m.optString("assigned_role", "Full Mix"))
+        ChoirMemberUi(
+            id = m.optString("id"),
+            name = m.optString("name"),
+            assignedRole = m.optString("assigned_role", "Full Mix"),
+            readiness = m.optString("readiness", "Assigned")
+        )
     }
 
     return VesperUiState(
-        engineVersion = root.optString("engine_version", "2.1.0"),
+        engineVersion = root.optString("engine_version", "2.2.0"),
+        manifestRev = root.optLong("manifest_rev", 1L),
         preview = parseSlide(root.optJSONObject("preview")),
         liveStatus = liveObj?.optString("status", "STANDBY") ?: "STANDBY",
         liveSlide = parseSlide(liveObj?.optJSONObject("slide")),
@@ -124,7 +137,16 @@ fun parseState(raw: String): VesperUiState {
             val tArr = s.optJSONArray("tracks") ?: JSONArray()
             val tracks = (0 until tArr.length()).map { j ->
                 val t = tArr.getJSONObject(j)
-                ChoirTrackUi(t.optString("id"), t.optString("role"), t.optString("label"), t.optString("local_path"), t.optString("source_url"))
+                ChoirTrackUi(
+                    id = t.optString("id"),
+                    role = t.optString("role"),
+                    label = t.optString("label"),
+                    localPath = t.optString("local_path"),
+                    sourceUrl = t.optString("source_url"),
+                    sha256 = t.optString("sha256"),
+                    durationMs = t.optLong("duration_ms", 0L),
+                    sourceLabel = t.optString("source_label", "Local File")
+                )
             }
             ChoirSongUi(s.optString("id"), s.optString("title"), s.optString("key_signature"), s.optInt("bpm", 80), s.optString("youtube_ref_url"), tracks)
         },
@@ -132,6 +154,8 @@ fun parseState(raw: String): VesperUiState {
             mode = csSess?.optString("mode", "IDLE") ?: "IDLE",
             hostName = csSess?.optString("host_name", "Vesper Choir Host") ?: "Vesper Choir Host",
             hostPort = csSess?.optInt("host_port", 18765) ?: 18765,
+            manifestRev = csSess?.optLong("manifest_rev", 1L) ?: 1L,
+            freshTrackDistributed = csSess?.optBoolean("fresh_track_distributed", false) ?: false,
             activeSongId = csSess?.optString("active_song_id", "cs-doxology") ?: "cs-doxology",
             activeSongTitle = csSess?.optString("active_song_title", "Doxology (Old 100th SATB)") ?: "Doxology (Old 100th SATB)",
             isPlaying = csSess?.optBoolean("is_playing", false) ?: false,
