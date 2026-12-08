@@ -59,6 +59,13 @@ fun ChoirSyncScreen(
     var hostTab by remember { mutableIntStateOf(0) }
     var hostMonitorRole by remember { mutableStateOf("Full Mix") }
     var hostSyncPlaying by remember { mutableStateOf(false) }
+    var hostPaused by remember { mutableStateOf(false) }
+    var playbackPosMs by remember { mutableStateOf(0) }
+    var playbackDurMs by remember { mutableStateOf(0) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubFraction by remember { mutableStateOf(0f) }
+    var volumeLevel by remember { mutableStateOf(VesperAudioManager.getVolume()) }
+    var isMuted by remember { mutableStateOf(VesperAudioManager.isMuted()) }
     var showNewSongDialog by remember { mutableStateOf(false) }
     var trackTargetSong by remember { mutableStateOf<ChoirSongUi?>(null) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
@@ -153,10 +160,9 @@ fun ChoirSyncScreen(
                             val waitMs = localStartMs - System.currentTimeMillis()
                             if (waitMs > 0) delay(waitMs)
                             if (connectedHostIp == ip && remoteSession?.isPlaying == true) {
-                                val ok = VesperAudioManager.playTrack(path) { listenerPlaying = false }
-                                if (ok && waitMs < -40) {
-                                    VesperAudioManager.seekTo((-waitMs).toInt())
-                                }
+                                val elapsedAfterStart = (-waitMs).coerceAtLeast(0L)
+                                val targetStartMs = (snap.positionMs + elapsedAfterStart).toInt()
+                                val ok = VesperAudioManager.playTrack(path, startPosMs = targetStartMs) { listenerPlaying = false }
                                 listenerPlaying = ok
                                 if (ok) {
                                     listenerReadiness = "Playing"
@@ -173,6 +179,24 @@ fun ChoirSyncScreen(
                     }
                 }
             delay(400)
+        }
+    }
+
+    LaunchedEffect(hostSyncPlaying, listenerPlaying, hostPaused) {
+        while (hostSyncPlaying || listenerPlaying || VesperAudioManager.isLoaded()) {
+            val dur = VesperAudioManager.durationMs()
+            val pos = VesperAudioManager.currentPositionMs()
+            if (dur > 0) {
+                playbackDurMs = dur
+                if (!isScrubbing) {
+                    playbackPosMs = pos.coerceIn(0, dur)
+                }
+            }
+            delay(250)
+        }
+        if (!VesperAudioManager.isLoaded()) {
+            playbackPosMs = 0
+            playbackDurMs = 0
         }
     }
 
@@ -374,6 +398,9 @@ fun ChoirSyncScreen(
                                 onClick = {
                                     VesperAudioManager.stop()
                                     hostSyncPlaying = false
+                                    hostPaused = false
+                                    playbackPosMs = 0
+                                    playbackDurMs = 0
                                     onApplyJson(VesperNative.setHostPlayback(false, 0L, 0L))
                                 },
                                 enabled = hostSyncPlaying || state.choirSession.isPlaying
@@ -382,6 +409,107 @@ fun ChoirSyncScreen(
                                 Spacer(Modifier.width(4.dp))
                                 Text("Stop", fontSize = 13.sp)
                             }
+                        }
+
+                        // Timeline scrubber + -10s / Pause / +10s seek controls
+                        if (playbackDurMs > 0 || hostSyncPlaying) {
+                            val displayPos = if (isScrubbing) (scrubFraction * playbackDurMs).toInt() else playbackPosMs
+                            fun applyHostSeek(targetMs: Int) {
+                                val clamped = targetMs.coerceIn(0, playbackDurMs.coerceAtLeast(0))
+                                VesperAudioManager.seekTo(clamped)
+                                playbackPosMs = clamped
+                                if (isHosting && state.choirSession.isPlaying) {
+                                    onApplyJson(VesperNative.setHostPlayback(true, System.currentTimeMillis() + 600L, clamped.toLong()))
+                                }
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Slider(
+                                    value = if (playbackDurMs > 0) {
+                                        if (isScrubbing) scrubFraction else (playbackPosMs.toFloat() / playbackDurMs.toFloat()).coerceIn(0f, 1f)
+                                    } else 0f,
+                                    onValueChange = { frac ->
+                                        isScrubbing = true
+                                        scrubFraction = frac
+                                    },
+                                    onValueChangeFinished = {
+                                        val target = (scrubFraction * playbackDurMs).toInt()
+                                        isScrubbing = false
+                                        applyHostSeek(target)
+                                    },
+                                    enabled = playbackDurMs > 0,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(formatAudioTime(displayPos), color = TextSecondary, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(onClick = { applyHostSeek(VesperAudioManager.seekBy(-10_000)) }, modifier = Modifier.size(34.dp)) {
+                                            Icon(Icons.Default.Replay10, contentDescription = "Back 10s", tint = TextPrimary, modifier = Modifier.size(20.dp))
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                val nowPlaying = VesperAudioManager.togglePause()
+                                                hostPaused = !nowPlaying
+                                            },
+                                            modifier = Modifier.size(36.dp)
+                                        ) {
+                                            Icon(
+                                                if (hostPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                                contentDescription = if (hostPaused) "Resume" else "Pause",
+                                                tint = ChoirCobalt,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
+                                        IconButton(onClick = { applyHostSeek(VesperAudioManager.seekBy(10_000)) }, modifier = Modifier.size(34.dp)) {
+                                            Icon(Icons.Default.Forward10, contentDescription = "Forward 10s", tint = TextPrimary, modifier = Modifier.size(20.dp))
+                                        }
+                                    }
+                                    Text(formatAudioTime(playbackDurMs), color = TextSecondary, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                                }
+                            }
+                        }
+
+                        // Volume control + quick mute
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    isMuted = !isMuted
+                                    VesperAudioManager.setMuted(isMuted)
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    if (isMuted || volumeLevel == 0f) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                                    contentDescription = "Mute",
+                                    tint = if (isMuted) StandbyAmber else TextSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Slider(
+                                value = if (isMuted) 0f else volumeLevel,
+                                onValueChange = { v ->
+                                    isMuted = false
+                                    volumeLevel = v
+                                    VesperAudioManager.setMuted(false)
+                                    VesperAudioManager.setVolume(v)
+                                },
+                                valueRange = 0f..1f,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                "${if (isMuted) 0 else (volumeLevel * 100).toInt()}%",
+                                color = TextSecondary,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                modifier = Modifier.width(36.dp)
+                            )
                         }
                     }
                 }
@@ -441,8 +569,9 @@ fun ChoirSyncScreen(
                                                 }
                                                 Row {
                                                     IconButton(onClick = {
-                                                        val ok = VesperAudioManager.playTrack(track.localPath) { hostSyncPlaying = false }
+                                                        val ok = VesperAudioManager.playTrack(track.localPath) { hostSyncPlaying = false; hostPaused = false }
                                                         hostSyncPlaying = ok
+                                                        hostPaused = false
                                                         statusBanner = if (ok) "Previewing ${track.role}: ${track.label}" else "Unable to play ${track.label}"
                                                     }, modifier = Modifier.size(32.dp)) {
                                                         Icon(Icons.Default.PlayArrow, contentDescription = "Preview", tint = ChoirCobalt)
@@ -665,6 +794,44 @@ fun ChoirSyncScreen(
                                     onValueChange = { onApplyJson(VesperNative.setCalibrationOffset(it.toInt())) },
                                     valueRange = -250f..250f
                                 )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    IconButton(
+                                        onClick = {
+                                            isMuted = !isMuted
+                                            VesperAudioManager.setMuted(isMuted)
+                                        },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            if (isMuted || volumeLevel == 0f) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                                            contentDescription = "Mute",
+                                            tint = if (isMuted) StandbyAmber else TextSecondary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Slider(
+                                        value = if (isMuted) 0f else volumeLevel,
+                                        onValueChange = { v ->
+                                            isMuted = false
+                                            volumeLevel = v
+                                            VesperAudioManager.setMuted(false)
+                                            VesperAudioManager.setVolume(v)
+                                        },
+                                        valueRange = 0f..1f,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        "${if (isMuted) 0 else (volumeLevel * 100).toInt()}%",
+                                        color = TextSecondary,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.sp,
+                                        modifier = Modifier.width(36.dp)
+                                    )
+                                }
                             }
                         }
 
@@ -946,4 +1113,11 @@ fun ChoirSyncScreen(
             dismissButton = { TextButton(onClick = { confirmExit = false }) { Text("Stay", color = TextSecondary) } }
         )
     }
+}
+
+private fun formatAudioTime(ms: Int): String {
+    val totalSec = (ms / 1000).coerceAtLeast(0)
+    val min = totalSec / 60
+    val sec = totalSec % 60
+    return "%d:%02d".format(min, sec)
 }

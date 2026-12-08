@@ -14,6 +14,8 @@ import java.net.URL
 object VesperAudioManager {
     private var player: MediaPlayer? = null
     private var currentPath: String? = null
+    private var volume: Float = 1.0f
+    private var muted: Boolean = false
 
     fun isYouTubeUrl(url: String): Boolean {
         val lower = url.trim().lowercase()
@@ -76,19 +78,49 @@ object VesperAudioManager {
         }
     }
 
-    fun playTrack(localPath: String, onCompletion: () -> Unit): Boolean {
+    fun playTrack(localPath: String, startPosMs: Int = 0, onCompletion: () -> Unit): Boolean {
         return runCatching {
             stop()
+            val eff = if (muted) 0f else volume
             val mp = MediaPlayer().apply {
                 setDataSource(localPath)
                 setOnCompletionListener { onCompletion() }
                 prepare()
+                setVolume(eff, eff)
+                if (startPosMs > 0 && startPosMs < duration) {
+                    seekTo(startPosMs)
+                }
                 start()
             }
             player = mp
             currentPath = localPath
             true
         }.getOrDefault(false)
+    }
+
+    fun setVolume(vol: Float) {
+        volume = vol.coerceIn(0f, 1f)
+        val eff = if (muted) 0f else volume
+        runCatching { player?.setVolume(eff, eff) }
+    }
+
+    fun setMuted(isMuted: Boolean) {
+        muted = isMuted
+        val eff = if (muted) 0f else volume
+        runCatching { player?.setVolume(eff, eff) }
+    }
+
+    fun getVolume(): Float = volume
+    fun isMuted(): Boolean = muted
+    fun isLoaded(): Boolean = player != null
+
+    fun seekBy(deltaMs: Int): Int {
+        val mp = player ?: return 0
+        val dur = runCatching { mp.duration }.getOrDefault(0).coerceAtLeast(0)
+        val cur = runCatching { mp.currentPosition }.getOrDefault(0)
+        val target = (cur + deltaMs).coerceIn(0, dur)
+        runCatching { mp.seekTo(target) }
+        return target
     }
 
     fun togglePause(): Boolean {

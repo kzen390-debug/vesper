@@ -202,39 +202,119 @@ fun VesperHomeScreen(
 }
 
 @Composable
-private fun VesperEmblem(modifier: Modifier = Modifier) {
+fun VesperEmblem(modifier: Modifier = Modifier) {
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(20.dp),
-        color = SlateCard,
-        border = BorderStroke(1.dp, SubtleHairline)
+        color = Color(0xFF050F24),
+        border = BorderStroke(1.dp, Color(0x473B6AC9))
     ) {
-        Canvas(modifier = Modifier.fillMaxSize().padding(14.dp)) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
-            val book = Path().apply {
-                moveTo(w * 0.14f, h * 0.72f)
-                cubicTo(w * 0.28f, h * 0.62f, w * 0.42f, h * 0.62f, w * 0.50f, h * 0.72f)
-                cubicTo(w * 0.58f, h * 0.62f, w * 0.72f, h * 0.62f, w * 0.86f, h * 0.72f)
-                lineTo(w * 0.86f, h * 0.44f)
-                cubicTo(w * 0.72f, h * 0.34f, w * 0.58f, h * 0.34f, w * 0.50f, h * 0.44f)
-                cubicTo(w * 0.42f, h * 0.34f, w * 0.28f, h * 0.34f, w * 0.14f, h * 0.44f)
+
+            // Midnight navy base gradient
+            drawRect(
+                brush = Brush.linearGradient(
+                    colors = listOf(Color(0xFF050F24), Color(0xFF071530), Color(0xFF020A1B)),
+                    start = Offset.Zero,
+                    end = Offset(w, h)
+                )
+            )
+
+            // Diagonal cobalt light beam
+            val beam = Path().apply {
+                moveTo(w * 0.72f, 0f)
+                lineTo(w, 0f)
+                lineTo(w, h * 0.39f)
+                lineTo(w * 0.28f, h)
+                lineTo(0f, h)
+                lineTo(0f, h * 0.61f)
                 close()
             }
-            drawPath(book, color = WorshipGold, style = Stroke(width = 4.5f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-            drawLine(TextPrimary, Offset(w * 0.50f, h * 0.44f), Offset(w * 0.50f, h * 0.72f), strokeWidth = 3f, cap = StrokeCap.Round)
+            drawPath(
+                path = beam,
+                brush = Brush.linearGradient(
+                    colors = listOf(Color(0xF02756B3), Color(0xB8133375), Color(0x8C0A204C)),
+                    start = Offset(w * 0.90f, h * 0.06f),
+                    end = Offset(w * 0.10f, h * 0.94f)
+                )
+            )
 
-            val arc1 = Path().apply {
-                moveTo(w * 0.34f, h * 0.29f)
-                cubicTo(w * 0.44f, h * 0.21f, w * 0.56f, h * 0.21f, w * 0.66f, h * 0.29f)
-            }
-            drawPath(arc1, color = ChoirCobalt, style = Stroke(width = 3.5f, cap = StrokeCap.Round))
+            // Helper mapping 432x432 inner squircle coordinates (40..472) into canvas
+            fun px(x512: Float) = ((x512 - 40f) / 432f) * w
+            fun py(y512: Float) = ((y512 - 40f) / 432f) * h
 
-            val arc2 = Path().apply {
-                moveTo(w * 0.24f, h * 0.19f)
-                cubicTo(w * 0.40f, h * 0.08f, w * 0.60f, h * 0.08f, w * 0.76f, h * 0.19f)
+            // Main Left White-to-Ice Stroke
+            val leftStroke = Path().apply {
+                moveTo(px(112f), py(155f))
+                lineTo(px(170f), py(155f))
+                lineTo(px(287f), py(333f))
+                lineTo(px(258f), py(376f))
+                close()
             }
-            drawPath(arc2, color = WorshipGold.copy(alpha = 0.7f), style = Stroke(width = 2.6f, cap = StrokeCap.Round))
+            drawPath(
+                path = leftStroke,
+                brush = Brush.linearGradient(
+                    colors = listOf(Color(0xFFFFFFFF), Color(0xFFE6EEFC), Color(0xFFB8CCF0)),
+                    start = Offset(px(140f), py(155f)),
+                    end = Offset(px(265f), py(376f))
+                )
+            )
+
+            // Top-Center White Facet
+            val topWhite = Path().apply {
+                moveTo(px(293f), py(155f))
+                lineTo(px(351f), py(155f))
+                lineTo(px(322f), py(198f))
+                lineTo(px(265f), py(198f))
+                close()
+            }
+            drawPath(path = topWhite, color = Color(0xFFFFFFFF))
+
+            // Mid-Center White Facet
+            val midWhite = Path().apply {
+                moveTo(px(265f), py(198f))
+                lineTo(px(293f), py(241f))
+                lineTo(px(271f), py(273f))
+                lineTo(px(243f), py(230f))
+                close()
+            }
+            drawPath(path = midWhite, color = Color(0xFFF2F6FF))
+
+            // Upper-Right Cobalt Facet
+            val topBlue = Path().apply {
+                moveTo(px(351f), py(155f))
+                lineTo(px(408f), py(155f))
+                lineTo(px(351f), py(241f))
+                lineTo(px(293f), py(241f))
+                close()
+            }
+            drawPath(
+                path = topBlue,
+                brush = Brush.linearGradient(
+                    colors = listOf(Color(0xFF3B82F6), Color(0xFF2563EB)),
+                    start = Offset(px(380f), py(155f)),
+                    end = Offset(px(320f), py(241f))
+                )
+            )
+
+            // Lower-Right Cobalt Facet
+            val botBlue = Path().apply {
+                moveTo(px(293f), py(241f))
+                lineTo(px(322f), py(285f))
+                lineTo(px(287f), py(333f))
+                lineTo(px(258f), py(291f))
+                close()
+            }
+            drawPath(
+                path = botBlue,
+                brush = Brush.linearGradient(
+                    colors = listOf(Color(0xFF2B6DE8), Color(0xFF1A4EC7)),
+                    start = Offset(px(308f), py(241f)),
+                    end = Offset(px(272f), py(333f))
+                )
+            )
         }
     }
 }
