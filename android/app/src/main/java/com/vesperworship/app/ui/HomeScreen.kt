@@ -1,25 +1,34 @@
 package com.vesperworship.app.ui
 
 import android.content.Intent
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -27,150 +36,368 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.vesperworship.app.BuildConfig
 import com.vesperworship.app.model.VesperUiState
-import com.vesperworship.app.ui.components.*
 import com.vesperworship.app.ui.theme.*
 import com.vesperworship.app.updater.ReleaseInfo
 import java.io.File
 
+private val StudioObsidian = Color(0xFF05070B)
+private val SmokedGlassTop = Color(0xE6141923)
+private val SmokedGlassBottom = Color(0xEB0C1018)
+private val SmokedPillFill = Color(0xCC1A202C)
+private val ChampagneGold = Color(0xFFE5C185)
+private val ChampagneBorder = Color(0x88D4A359)
+private val ChampagneDarkFill = Color(0xE6261E13)
+
 @Composable
 fun VesperHomeScreen(
     state: VesperUiState,
+    hasExternalDisplay: Boolean = false,
     updateInfo: ReleaseInfo?,
     updateStatus: String,
     downloadProgress: Float?,
-    onOpenChoirSync: () -> Unit,
-    onOpenWorshipPresent: () -> Unit,
+    onOpenChoirSync: (String) -> Unit,
+    onOpenWorshipPresent: (Int) -> Unit,
     onCheckUpdate: () -> Unit,
     onDownloadUpdate: (ReleaseInfo) -> Unit
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     var activeModal by remember { mutableStateOf<String?>(null) }
 
-    VesperAmbientBackground(accent = ChoirCobalt) {
-    Column(
+    val latestSongTitle = state.choirSession.activeSongTitle
+        .ifBlank { state.choirSongs.firstOrNull()?.title.orEmpty() }
+        .ifBlank { "Ready to Rehearse" }
+    val hasUpdate = updateInfo?.isNewer == true
+    val displayConnected = hasExternalDisplay || state.lanRunning || state.liveStatus == "LIVE"
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 22.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+            .background(StudioObsidian)
     ) {
-        Spacer(Modifier.height(10.dp))
-        VesperEmblem(modifier = Modifier.size(72.dp))
-        Spacer(Modifier.height(14.dp))
-        Text(
-            text = "VESPER",
-            color = TextPrimary,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 26.sp,
-            letterSpacing = 6.sp
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = "WORSHIP  ·  REHEARSE  ·  PRESENT",
-            color = TextSecondary,
-            fontSize = 11.sp,
-            letterSpacing = 2.sp,
-            fontWeight = FontWeight.Medium
-        )
-
-        Spacer(Modifier.height(28.dp))
-
-        // Hero Mode 1: ChoirSync
-        HeroModeCard(
-            title = "ChoirSync",
-            subtitle = "Choir rehearsal, vocal parts & synchronized audio",
-            icon = Icons.Default.Groups,
-            accent = ChoirCobalt,
-            surfaceTint = ChoirCobaltSurface,
-            borderTint = ChoirCobaltBorder,
-            onClick = onOpenChoirSync
-        )
-
-        Spacer(Modifier.height(14.dp))
-
-        // Hero Mode 2: Worship Present
-        HeroModeCard(
-            title = "Worship Present",
-            subtitle = "Songs, Bible, services & stage projection",
-            icon = Icons.Default.PlayArrow,
-            accent = WorshipGold,
-            surfaceTint = WorshipGoldSurface,
-            borderTint = WorshipGoldBorder,
-            onClick = onOpenWorshipPresent
-        )
-
-        Spacer(Modifier.height(26.dp))
-
-        // 3x2 Utility Grid
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            UtilityTile("About", Icons.Default.MenuBook, Modifier.weight(1f)) { activeModal = "about" }
-            UtilityTile("Settings", Icons.Default.Settings, Modifier.weight(1f)) { activeModal = "settings" }
-            UtilityTile("Help", Icons.AutoMirrored.Filled.HelpOutline, Modifier.weight(1f)) { activeModal = "help" }
+        // Subtle deep-studio ambient lighting behind smoked glass
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawRect(color = StudioObsidian)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0xFF1E3A8A).copy(alpha = 0.22f), Color.Transparent),
+                    center = Offset(size.width * 0.92f, size.height * 0.22f),
+                    radius = size.width * 0.85f
+                ),
+                radius = size.width * 0.85f,
+                center = Offset(size.width * 0.92f, size.height * 0.22f)
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0xFF1E293B).copy(alpha = 0.24f), Color.Transparent),
+                    center = Offset(size.width * 0.08f, size.height * 0.72f),
+                    radius = size.width * 0.78f
+                ),
+                radius = size.width * 0.78f,
+                center = Offset(size.width * 0.08f, size.height * 0.72f)
+            )
         }
-        Spacer(Modifier.height(10.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
         ) {
-            UtilityTile("Announcements", Icons.Default.Campaign, Modifier.weight(1f)) { activeModal = "announcements" }
-            UtilityTile("Share App", Icons.Default.Share, Modifier.weight(1f)) {
-                shareInstalledApk(context)
-            }
-            UtilityTile(
-                label = "Updates",
-                icon = Icons.Default.SystemUpdate,
-                modifier = Modifier.weight(1f),
-                showBadge = updateInfo?.isNewer == true
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                activeModal = "updates"
+                // 1. Compact Editorial Top Bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        VesperEmblem(
+                            modifier = Modifier.size(36.dp),
+                            cornerRadius = 10.dp
+                        )
+                        Text(
+                            text = "Vesper",
+                            color = Color(0xFFF8FAFC),
+                            fontSize = 21.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.4).sp
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xB3151B26))
+                                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = "v${BuildConfig.VERSION_NAME}",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CircularGlassIconButton(
+                            icon = Icons.Default.NotificationsNone,
+                            contentDescription = "Announcements",
+                            showDot = hasUpdate,
+                            dotColor = ChoirCobalt
+                        ) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            activeModal = "announcements"
+                        }
+                        CircularGlassIconButton(
+                            icon = Icons.Default.Settings,
+                            contentDescription = "Settings"
+                        ) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            activeModal = "settings"
+                        }
+                    }
+                }
+
+                // 2. Live Quick-Resume Strip
+                ContinueRehearsalStrip(
+                    songTitle = latestSongTitle,
+                    isPlaying = state.choirSession.isPlaying,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onOpenChoirSync("HOST")
+                    }
+                )
+
+                // 3. Smoked-Glass Hero Card 1: ChoirSync
+                SmokedStudioHeroCard(
+                    eyebrow = if (state.choirSession.mode == "HOST") {
+                        "CHOIRSYNC  ·  HOST LIVE (${state.choirSession.members.size})"
+                    } else {
+                        "CHOIRSYNC  ·  LIVE SYNC"
+                    },
+                    title = "ChoirSync",
+                    subtitle = "Multi-part choir rehearsal & live sync",
+                    artwork = {
+                        ChoirWaveformArt(
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .padding(end = 6.dp, top = 16.dp)
+                                .width(155.dp)
+                                .height(64.dp)
+                        )
+                    },
+                    actions = {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            StudioPillActionButton(
+                                label = "Host Session",
+                                icon = Icons.Default.WifiTethering,
+                                containerBrush = Brush.horizontalGradient(
+                                    listOf(Color(0xFF3B82F6), Color(0xFF2563EB))
+                                ),
+                                borderBrush = Brush.verticalGradient(
+                                    listOf(Color.White.copy(alpha = 0.28f), Color.White.copy(alpha = 0.06f))
+                                ),
+                                contentColor = Color.White,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenChoirSync("HOST")
+                            }
+                            StudioPillActionButton(
+                                label = "Join as Singer",
+                                icon = Icons.Default.Mic,
+                                containerBrush = Brush.verticalGradient(
+                                    listOf(Color(0xCC212836), SmokedPillFill)
+                                ),
+                                borderBrush = Brush.verticalGradient(
+                                    listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.06f))
+                                ),
+                                contentColor = Color(0xFFE2E8F0),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenChoirSync("LISTENER")
+                            }
+                        }
+                    }
+                )
+
+                // 4. Smoked-Glass Hero Card 2: Worship Present
+                SmokedStudioHeroCard(
+                    eyebrow = if (hasExternalDisplay) {
+                        "STAGE PROJECTION  ·  HDMI CONNECTED"
+                    } else if (state.lanRunning) {
+                        "STAGE PROJECTION  ·  LAN ACTIVE"
+                    } else {
+                        "STAGE PROJECTION  ·  HDMI"
+                    },
+                    eyebrowColor = if (displayConnected) ChampagneGold else Color(0xFF8B95A5),
+                    title = "Worship Present",
+                    subtitle = "Lyrics, Bible & HDMI stage projection",
+                    artwork = {
+                        StageFrameArt(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 6.dp, end = 4.dp)
+                                .width(66.dp)
+                                .height(46.dp)
+                        )
+                    },
+                    actions = {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            StudioPillActionButton(
+                                label = "Open Stage",
+                                icon = Icons.Default.Cast,
+                                containerBrush = Brush.verticalGradient(
+                                    listOf(Color(0xEB2F2416), ChampagneDarkFill)
+                                ),
+                                borderBrush = Brush.verticalGradient(
+                                    listOf(ChampagneBorder, Color(0x44D4A359))
+                                ),
+                                contentColor = ChampagneGold,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenWorshipPresent(0)
+                            }
+                            StudioPillActionButton(
+                                label = "Setlists",
+                                icon = Icons.AutoMirrored.Filled.FormatListBulleted,
+                                containerBrush = Brush.verticalGradient(
+                                    listOf(Color(0xCC212836), SmokedPillFill)
+                                ),
+                                borderBrush = Brush.verticalGradient(
+                                    listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.06f))
+                                ),
+                                contentColor = Color(0xFFE2E8F0),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenWorshipPresent(2)
+                            }
+                        }
+                    }
+                )
+
+                Spacer(Modifier.height(8.dp))
             }
+
+            // 5. Floating Translucent Glass Bottom Dock
+            FloatingStudioDock(
+                displayActive = displayConnected,
+                hasUpdate = hasUpdate,
+                onLibrary = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onOpenWorshipPresent(1)
+                },
+                onDisplay = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onOpenWorshipPresent(4)
+                },
+                onUpdates = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    activeModal = "updates"
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 14.dp, top = 4.dp)
+            )
         }
-
-        Spacer(Modifier.height(28.dp))
-        Text(
-            text = "Vesper v${BuildConfig.VERSION_NAME} • Rust Audio & Stage Engine",
-            color = TextTertiary,
-            fontSize = 11.sp,
-            letterSpacing = 0.6.sp
-        )
-    }
     }
 
+    // Modals (Settings consolidates Diagnostics, About, Quick Guide, and Share App)
     when (activeModal) {
+        "settings" -> AlertDialog(
+            onDismissRequest = { activeModal = null },
+            containerColor = Color(0xFF10151F),
+            title = {
+                Text(
+                    "Studio Settings",
+                    color = TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 18.sp
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "App Version: v${BuildConfig.VERSION_NAME}\n" +
+                            "Rust Core: ${state.engineVersion}\n" +
+                            "State Integrity: ${state.stateSha256.take(16).ifBlank { "verified" }}\n" +
+                            "LAN Receiver Port: ${state.lanPort} · Host Port: ${state.choirSession.hostPort}",
+                        color = TextSecondary,
+                        fontSize = 12.5.sp,
+                        lineHeight = 19.sp
+                    )
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                    SettingsActionRow(Icons.Default.Share, "Share Vesper APK") {
+                        activeModal = null
+                        shareInstalledApk(context)
+                    }
+                    SettingsActionRow(Icons.AutoMirrored.Filled.HelpOutline, "Quick Guide") {
+                        activeModal = "help"
+                    }
+                    SettingsActionRow(Icons.Default.MenuBook, "About Vesper & Bible Rights") {
+                        activeModal = "about"
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { activeModal = null }) {
+                    Text("Done", color = ChampagneGold)
+                }
+            }
+        )
+
         "about" -> InfoDialog(
             title = "About Vesper",
             body = "Vesper is a fast, offline-first worship projection and choir rehearsal suite powered by a shared Rust core.\n\n• ChoirSync: Multi-part vocal rehearsal (Soprano, Alto, Tenor, Bass) and local Wi-Fi/hotspot session discovery.\n• Worship Present: Offline Scripture (KJV, TAG, TAB, HIL), custom songs, service orders, HDMI presentation, and LAN Receiver.\n\nRights: KJV/TAG/TAB Public Domain. Hiligaynon Biblica® Libre Ang Pulong Sang Dios (CC BY-SA 4.0)."
         ) { activeModal = null }
+
         "help" -> InfoDialog(
             title = "Quick Guide",
-            body = "1. ChoirSync: Create a song, add audio tracks for Soprano, Alto, Tenor, Bass, or Full Mix from local files or direct audio URLs, and attach a YouTube reference link if desired. Start Host mode on Wi-Fi or Hotspot for nearby choir devices to discover.\n\n2. Worship Present: Tap any verse to load it privately into Preview, then tap Show Live to publish to HDMI or the LAN Receiver. Use Black or Logo anytime without losing your live slide."
+            body = "1. ChoirSync: Tap Host Session to lead a rehearsal, import audio from YouTube or local files for each vocal part, and sync playback with nearby choir phones on Wi-Fi or Hotspot.\n\n2. Worship Present: Tap Open Stage to project Scripture or lyrics over HDMI or LAN Receiver, or open Setlists to queue your service order."
         ) { activeModal = null }
+
         "announcements" -> InfoDialog(
-            title = "Announcements",
-            body = "Vesper v${BuildConfig.VERSION_NAME} is active.\n\n• Production dark obsidian UI with zero clutter.\n• ChoirSync multi-part vocal rehearsal + UDP LAN discovery.\n• Worship Present 16:9 live monitor + 5 sanctuary themes."
+            title = "What's New",
+            body = "Vesper v${BuildConfig.VERSION_NAME} Studio Hub is active.\n\n• Neutral smoked-glass studio interface with quick-resume rehearsal bar.\n• Direct one-tap launch into Host Session, Join as Singer, Open Stage, and Setlists.\n• Host-side YouTube audio import, synced seek/volume, and animated splash screen."
         ) { activeModal = null }
-        "settings" -> InfoDialog(
-            title = "Settings & Diagnostics",
-            body = "App Version: v${BuildConfig.VERSION_NAME}\nRust Core: ${state.engineVersion}\nState Integrity (SHA-256): ${state.stateSha256.take(20).ifBlank { "clean" }}...\nLAN Receiver Port: ${state.lanPort}\nChoirSync UDP Discovery: 18764\nChoirSync Host Port: ${state.choirSession.hostPort}"
-        ) { activeModal = null }
+
         "updates" -> AlertDialog(
             onDismissRequest = { activeModal = null },
-            containerColor = SlateCard,
-            title = { Text("Vesper Updates", color = TextPrimary) },
+            containerColor = Color(0xFF10151F),
+            title = { Text("Vesper Updates", color = TextPrimary, fontWeight = FontWeight.SemiBold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Installed: v${BuildConfig.VERSION_NAME}", color = TextSecondary, fontSize = 13.sp)
@@ -178,8 +405,11 @@ fun VesperHomeScreen(
                     if (downloadProgress != null) {
                         LinearProgressIndicator(
                             progress = { downloadProgress },
-                            color = WorshipGold,
-                            modifier = Modifier.fillMaxWidth()
+                            color = ChampagneGold,
+                            trackColor = Color.White.copy(alpha = 0.08f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(4.dp))
                         )
                     }
                 }
@@ -188,12 +418,15 @@ fun VesperHomeScreen(
                 if (updateInfo != null && updateInfo.apkUrl.isNotBlank()) {
                     Button(
                         onClick = { onDownloadUpdate(updateInfo) },
-                        colors = ButtonDefaults.buttonColors(containerColor = WorshipGold, contentColor = ObsidianCanvas)
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ChampagneGold,
+                            contentColor = StudioObsidian
+                        )
                     ) {
                         Text(if (updateInfo.isNewer) "Install ${updateInfo.tagName}" else "Reinstall ${updateInfo.tagName}")
                     }
                 } else {
-                    TextButton(onClick = onCheckUpdate) { Text("Check Now", color = WorshipGold) }
+                    TextButton(onClick = onCheckUpdate) { Text("Check Now", color = ChampagneGold) }
                 }
             },
             dismissButton = {
@@ -204,10 +437,477 @@ fun VesperHomeScreen(
 }
 
 @Composable
-fun VesperEmblem(modifier: Modifier = Modifier) {
+private fun CircularGlassIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    showDot: Boolean = false,
+    dotColor: Color = ChoirCobalt,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0xD91A212E), Color(0xCC111620))
+                )
+            )
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.18f), Color.White.copy(alpha = 0.05f))
+                ),
+                shape = CircleShape
+            )
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = Color(0xFFE2E8F0),
+            modifier = Modifier.size(19.dp)
+        )
+        if (showDot) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 8.dp, end = 9.dp)
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ContinueRehearsalStrip(
+    songTitle: String,
+    isPlaying: Boolean,
+    onClick: () -> Unit
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.985f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "stripScale"
+    )
+    val shape = RoundedCornerShape(16.dp)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .scale(scale)
+            .clip(shape)
+            .background(
+                Brush.verticalGradient(listOf(Color(0xE0171D28), Color(0xE60F141D)))
+            )
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.20f), Color.White.copy(alpha = 0.05f))
+                ),
+                shape = shape
+            )
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+    ) {
+        // Subtle top-center specular sheen
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(
+                            Color.Transparent,
+                            Color.White.copy(alpha = 0.28f),
+                            Color.Transparent
+                        )
+                    )
+                )
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(if (isPlaying) Color(0xFF60A5FA) else ChoirCobalt)
+            )
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isPlaying) "PLAYING NOW  ·  " else "CONTINUE REHEARSAL  ·  ",
+                    color = Color(0xFF94A3B8),
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.6.sp,
+                    maxLines = 1
+                )
+                Text(
+                    text = songTitle,
+                    color = Color(0xFFF8FAFC),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = Icons.Default.PlayArrow,
+                contentDescription = "Resume Rehearsal",
+                tint = Color(0xFFF8FAFC),
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun SmokedStudioHeroCard(
+    eyebrow: String,
+    title: String,
+    subtitle: String,
+    eyebrowColor: Color = Color(0xFF8B95A5),
+    artwork: @Composable BoxScope.() -> Unit,
+    actions: @Composable () -> Unit
+) {
+    val shape = RoundedCornerShape(24.dp)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(
+                Brush.verticalGradient(listOf(SmokedGlassTop, SmokedGlassBottom))
+            )
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.05f))
+                ),
+                shape = shape
+            )
+    ) {
+        // Soft overhead specular highlight along top edge
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(34.dp)
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(Color.White.copy(alpha = 0.09f), Color.Transparent),
+                        center = Offset(480f, 0f),
+                        radius = 420f
+                    )
+                )
+        )
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 20.dp)
+        ) {
+            artwork()
+
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = eyebrow,
+                    color = eyebrowColor,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.3.sp
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = title,
+                    color = Color(0xFFF8FAFC),
+                    fontSize = 25.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.5).sp
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = subtitle,
+                    color = Color(0xFF94A3B8),
+                    fontSize = 13.5.sp,
+                    lineHeight = 18.sp
+                )
+                Spacer(Modifier.height(22.dp))
+                actions()
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudioPillActionButton(
+    label: String,
+    icon: ImageVector,
+    containerBrush: Brush,
+    borderBrush: Brush,
+    contentColor: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.965f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "pillScale"
+    )
+    val shape = RoundedCornerShape(50)
+
+    Row(
+        modifier = modifier
+            .height(46.dp)
+            .scale(scale)
+            .clip(shape)
+            .background(containerBrush)
+            .border(1.dp, borderBrush, shape)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = contentColor,
+            modifier = Modifier.size(16.dp)
+        )
+        Spacer(Modifier.width(7.dp))
+        Text(
+            text = label,
+            color = contentColor,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun ChoirWaveformArt(modifier: Modifier = Modifier) {
+    val heights = remember {
+        floatArrayOf(
+            0.14f, 0.22f, 0.18f, 0.34f, 0.26f, 0.48f, 0.64f, 0.42f, 0.30f, 0.56f,
+            0.78f, 0.52f, 0.38f, 0.62f, 0.92f, 0.68f, 0.44f, 0.74f, 0.50f, 0.84f,
+            0.60f, 0.36f, 0.48f, 0.28f, 0.20f
+        )
+    }
+    Canvas(modifier = modifier) {
+        val barCount = heights.size
+        val step = size.width / barCount
+        val barWidth = (step * 0.42f).coerceAtLeast(2f)
+        val centerY = size.height * 0.5f
+
+        for (i in 0 until barCount) {
+            val normPos = i.toFloat() / (barCount - 1).coerceAtLeast(1)
+            val edgeFade = (1f - kotlin.math.abs(normPos - 0.58f) * 1.45f).coerceIn(0.15f, 1f)
+            val h = size.height * heights[i]
+            drawRoundRect(
+                color = ChoirCobalt.copy(alpha = 0.52f * edgeFade),
+                topLeft = Offset(i * step + (step - barWidth) / 2f, centerY - h / 2f),
+                size = Size(barWidth, h),
+                cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun StageFrameArt(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val goldStroke = ChampagneGold.copy(alpha = 0.55f)
+
+        // Subtle warm sanctuary glow inside stage proscenium
+        drawRoundRect(
+            brush = Brush.verticalGradient(
+                listOf(ChampagneGold.copy(alpha = 0.16f), Color.Transparent)
+            ),
+            topLeft = Offset(w * 0.08f, h * 0.08f),
+            size = Size(w * 0.84f, h * 0.84f),
+            cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx())
+        )
+
+        // Top & side proscenium arch
+        val arch = Path().apply {
+            moveTo(w * 0.08f, h * 0.92f)
+            lineTo(w * 0.08f, h * 0.18f)
+            quadraticTo(w * 0.08f, h * 0.08f, w * 0.20f, h * 0.08f)
+            lineTo(w * 0.80f, h * 0.08f)
+            quadraticTo(w * 0.92f, h * 0.08f, w * 0.92f, h * 0.18f)
+            lineTo(w * 0.92f, h * 0.92f)
+        }
+        drawPath(arch, color = goldStroke, style = stroke)
+
+        // Inner stage screen & subtle curtain drapes
+        val leftDrape = Path().apply {
+            moveTo(w * 0.26f, h * 0.08f)
+            quadraticTo(w * 0.24f, h * 0.45f, w * 0.08f, h * 0.62f)
+        }
+        val rightDrape = Path().apply {
+            moveTo(w * 0.74f, h * 0.08f)
+            quadraticTo(w * 0.76f, h * 0.45f, w * 0.92f, h * 0.62f)
+        }
+        drawPath(leftDrape, color = ChampagneGold.copy(alpha = 0.42f), style = stroke)
+        drawPath(rightDrape, color = ChampagneGold.copy(alpha = 0.42f), style = stroke)
+
+        drawLine(
+            color = ChampagneGold.copy(alpha = 0.30f),
+            start = Offset(w * 0.20f, h * 0.86f),
+            end = Offset(w * 0.80f, h * 0.86f),
+            strokeWidth = 1.2.dp.toPx(),
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+@Composable
+private fun FloatingStudioDock(
+    displayActive: Boolean,
+    hasUpdate: Boolean,
+    onLibrary: () -> Unit,
+    onDisplay: () -> Unit,
+    onUpdates: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(30.dp)
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(
+                Brush.verticalGradient(listOf(Color(0xE8141923), Color(0xF00B0F17)))
+            )
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.18f), Color.White.copy(alpha = 0.05f))
+                ),
+                shape = shape
+            )
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        DockItem(
+            label = "Library",
+            icon = Icons.Default.LibraryMusic,
+            highlighted = false,
+            showBadge = false,
+            onClick = onLibrary,
+            modifier = Modifier.weight(1f)
+        )
+        DockItem(
+            label = "Display",
+            icon = Icons.Default.Tv,
+            highlighted = displayActive,
+            showBadge = false,
+            onClick = onDisplay,
+            modifier = Modifier.weight(1f)
+        )
+        DockItem(
+            label = "Updates",
+            icon = Icons.Default.SystemUpdate,
+            highlighted = hasUpdate,
+            showBadge = hasUpdate,
+            onClick = onUpdates,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun DockItem(
+    label: String,
+    icon: ImageVector,
+    highlighted: Boolean,
+    showBadge: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tint = if (highlighted) Color(0xFFF8FAFC) else Color(0xFF94A3B8)
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = tint,
+                modifier = Modifier.size(20.dp)
+            )
+            if (showBadge) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 3.dp, y = (-2).dp)
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(ChampagneGold)
+                )
+            }
+        }
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = label,
+            color = tint,
+            fontSize = 11.sp,
+            fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+private fun SettingsActionRow(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.White.copy(alpha = 0.04f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(icon, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(18.dp))
+        Text(label, color = TextPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+fun VesperEmblem(
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 20.dp
+) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(cornerRadius),
         color = Color(0xFF050F24),
         border = BorderStroke(1.dp, Color(0x473B6AC9))
     ) {
@@ -322,120 +1022,13 @@ fun VesperEmblem(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun HeroModeCard(
-    title: String,
-    subtitle: String,
-    icon: ImageVector,
-    accent: Color,
-    surfaceTint: Color,
-    borderTint: Color,
-    onClick: () -> Unit
-) {
-    TactileGlassCard(
-        onClick = onClick,
-        shape = RoundedCornerShape(22.dp),
-        tint = surfaceTint.copy(alpha = 0.72f),
-        accentBorder = accent,
-        borderAlpha = 0.32f,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 20.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(52.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(accent.copy(alpha = 0.18f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(26.dp))
-            }
-            Spacer(Modifier.width(16.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    color = TextPrimary,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = (-0.2).sp
-                )
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    text = subtitle,
-                    color = TextSecondary,
-                    fontSize = 12.5.sp,
-                    lineHeight = 17.sp
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.06f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun UtilityTile(
-    label: String,
-    icon: ImageVector,
-    modifier: Modifier = Modifier,
-    showBadge: Boolean = false,
-    onClick: () -> Unit
-) {
-    TactileGlassCard(
-        onClick = onClick,
-        shape = RoundedCornerShape(18.dp),
-        tint = Color(0xBD121926),
-        accentBorder = if (showBadge) WorshipGold else Color.White,
-        borderAlpha = if (showBadge) 0.38f else 0.11f,
-        modifier = modifier.height(82.dp)
-    ) {
-        Box(modifier = Modifier.fillMaxSize().padding(10.dp)) {
-            if (showBadge) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(WorshipGold)
-                )
-            }
-            Column(
-                modifier = Modifier.align(Alignment.Center),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Icon(icon, contentDescription = label, tint = if (showBadge) WorshipGold else TextPrimary.copy(alpha = 0.88f), modifier = Modifier.size(22.dp))
-                Spacer(Modifier.height(7.dp))
-                Text(label, color = TextSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-            }
-        }
-    }
-}
-
-@Composable
 private fun InfoDialog(title: String, body: String, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = SlateCard,
+        containerColor = Color(0xFF10151F),
         title = { Text(title, color = TextPrimary, fontWeight = FontWeight.SemiBold) },
         text = { Text(body, color = TextSecondary, fontSize = 13.sp, lineHeight = 20.sp) },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Done", color = WorshipGold) } }
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done", color = ChampagneGold) } }
     )
 }
 

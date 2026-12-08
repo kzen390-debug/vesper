@@ -34,9 +34,10 @@ fun WorshipPresentScreen(
     state: VesperUiState,
     hasExternalDisplay: Boolean,
     onApplyJson: (String) -> Unit,
-    onBackHome: () -> Unit
+    onBackHome: () -> Unit,
+    initialTab: Int = 0
 ) {
-    var activeTab by remember { mutableIntStateOf(0) } // 0=Bible, 1=Songs, 2=Service, 3=Themes, 4=More
+    var activeTab by remember(initialTab) { mutableIntStateOf(initialTab) } // 0=Bible, 1=Songs, 2=Service, 3=Themes, 4=More
     var confirmExit by remember { mutableStateOf(false) }
 
     val outputActive = state.liveStatus == "LIVE" || state.lanRunning

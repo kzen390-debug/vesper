@@ -49,12 +49,22 @@ import org.json.JSONObject
 fun ChoirSyncScreen(
     state: VesperUiState,
     onApplyJson: (String) -> Unit,
-    onBackHome: () -> Unit
+    onBackHome: () -> Unit,
+    initialMode: String = "HOST"
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var viewMode by remember { mutableStateOf(if (state.choirSession.mode == "LISTENER") "LISTENER" else "HOST") }
+    var viewMode by remember(initialMode) {
+        mutableStateOf(
+            when {
+                state.choirSession.mode == "LISTENER" -> "LISTENER"
+                state.choirSession.mode == "HOST" -> "HOST"
+                initialMode == "LISTENER" -> "LISTENER"
+                else -> "HOST"
+            }
+        )
+    }
     var confirmExit by remember { mutableStateOf(false) }
 
     // Host state

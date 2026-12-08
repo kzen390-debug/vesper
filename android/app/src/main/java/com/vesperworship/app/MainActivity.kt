@@ -150,6 +150,8 @@ private fun VesperAppShell(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var route by remember { mutableStateOf(VesperRoute.HOME) }
+    var choirInitialMode by remember { mutableStateOf("HOST") }
+    var worshipInitialTab by remember { mutableIntStateOf(0) }
     var uiState by remember { mutableStateOf(VesperUiState()) }
     var engineReady by remember { mutableStateOf(false) }
     var showSplash by remember { mutableStateOf(true) }
@@ -206,11 +208,18 @@ private fun VesperAppShell(
             when (currentRoute) {
                 VesperRoute.HOME -> VesperHomeScreen(
                     state = uiState,
+                    hasExternalDisplay = hasExternalDisplay(),
                     updateInfo = updateInfo,
                     updateStatus = updateStatus,
                     downloadProgress = downloadProgress,
-                    onOpenChoirSync = { route = VesperRoute.CHOIRSYNC },
-                    onOpenWorshipPresent = { route = VesperRoute.WORSHIP_PRESENT },
+                    onOpenChoirSync = { mode ->
+                        choirInitialMode = mode
+                        route = VesperRoute.CHOIRSYNC
+                    },
+                    onOpenWorshipPresent = { tab ->
+                        worshipInitialTab = tab
+                        route = VesperRoute.WORSHIP_PRESENT
+                    },
                     onCheckUpdate = {
                         scope.launch {
                             updateStatus = "Checking GitHub Releases..."
@@ -242,14 +251,16 @@ private fun VesperAppShell(
                 VesperRoute.CHOIRSYNC -> ChoirSyncScreen(
                     state = uiState,
                     onApplyJson = ::applyJson,
-                    onBackHome = { route = VesperRoute.HOME }
+                    onBackHome = { route = VesperRoute.HOME },
+                    initialMode = choirInitialMode
                 )
 
                 VesperRoute.WORSHIP_PRESENT -> WorshipPresentScreen(
                     state = uiState,
                     hasExternalDisplay = hasExternalDisplay(),
                     onApplyJson = ::applyJson,
-                    onBackHome = { route = VesperRoute.HOME }
+                    onBackHome = { route = VesperRoute.HOME },
+                    initialTab = worshipInitialTab
                 )
             }
             }
