@@ -78,6 +78,7 @@ object VesperUpdater {
         runCatching {
             require(release.apkUrl.isNotBlank()) { "No APK asset found in release ${release.tagName}" }
             val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+            val partFile = File(dir, "${release.apkName}.part")
             val outFile = File(dir, release.apkName)
 
             val conn = (URL(release.apkUrl).openConnection() as HttpURLConnection).apply {
@@ -86,21 +87,38 @@ object VesperUpdater {
                 readTimeout = 30_000
                 setRequestProperty("User-Agent", "Vesper-Android/${BuildConfig.VERSION_NAME}")
             }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                conn.disconnect()
+                throw IllegalStateException("APK download returned HTTP $code")
+            }
             val total = conn.contentLengthLong.coerceAtLeast(1L)
-            conn.inputStream.use { input ->
-                FileOutputStream(outFile).use { output ->
-                    val buf = ByteArray(16 * 1024)
-                    var readTotal = 0L
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        output.write(buf, 0, n)
-                        readTotal += n
-                        onProgress((readTotal.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+            try {
+                conn.inputStream.use { input ->
+                    FileOutputStream(partFile).use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        var readTotal = 0L
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            output.write(buf, 0, n)
+                            readTotal += n
+                            onProgress((readTotal.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                        }
                     }
                 }
+            } catch (t: Throwable) {
+                partFile.delete()
+                throw t
+            } finally {
+                conn.disconnect()
             }
-            conn.disconnect()
+
+            if (outFile.exists()) outFile.delete()
+            if (!partFile.renameTo(outFile)) {
+                partFile.copyTo(outFile, overwrite = true)
+                partFile.delete()
+            }
 
             withContext(Dispatchers.Main) {
                 installApk(context, outFile)

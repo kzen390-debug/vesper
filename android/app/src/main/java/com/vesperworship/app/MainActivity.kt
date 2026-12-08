@@ -1,23 +1,61 @@
 package com.vesperworship.app
 
 import android.content.Context
+import android.graphics.Color as AndroidColor
 import android.hardware.display.DisplayManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.vesperworship.app.choirsync.VesperAudioManager
 import com.vesperworship.app.model.VesperUiState
 import com.vesperworship.app.model.parseState
 import com.vesperworship.app.nativebridge.VesperNative
 import com.vesperworship.app.presentation.VesperProjector
 import com.vesperworship.app.ui.ChoirSyncScreen
+import com.vesperworship.app.ui.VesperEmblem
 import com.vesperworship.app.ui.VesperHomeScreen
 import com.vesperworship.app.ui.WorshipPresentScreen
+import com.vesperworship.app.ui.theme.ChoirCobalt
+import com.vesperworship.app.ui.theme.ObsidianCanvas
+import com.vesperworship.app.ui.theme.SlateElevated
+import com.vesperworship.app.ui.theme.TextPrimary
+import com.vesperworship.app.ui.theme.TextSecondary
 import com.vesperworship.app.ui.theme.VesperTheme
 import com.vesperworship.app.updater.ReleaseInfo
 import com.vesperworship.app.updater.VesperUpdater
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class VesperRoute { HOME, CHOIRSYNC, WORSHIP_PRESENT }
 
@@ -34,16 +72,21 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        latestState = parseState(VesperNative.initEngine(filesDir.absolutePath))
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        )
 
         displayManager = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
         displayManager.registerDisplayListener(displayListener, null)
         attachExternalDisplay()
 
+        val dataDir = filesDir.absolutePath
+
         setContent {
             VesperTheme {
                 VesperAppShell(
-                    initialState = latestState,
+                    dataDir = dataDir,
                     onStateUpdated = { st ->
                         latestState = st
                         syncProjector(st)
@@ -86,6 +129,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        VesperAudioManager.stop()
         displayManager.unregisterDisplayListener(displayListener)
         projector?.dismiss()
         super.onDestroy()
@@ -94,14 +138,16 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun VesperAppShell(
-    initialState: VesperUiState,
+    dataDir: String,
     onStateUpdated: (VesperUiState) -> Unit,
     hasExternalDisplay: () -> Boolean
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var route by remember { mutableStateOf(VesperRoute.HOME) }
-    var uiState by remember { mutableStateOf(initialState) }
+    var uiState by remember { mutableStateOf(VesperUiState()) }
+    var engineReady by remember { mutableStateOf(false) }
+    var showSplash by remember { mutableStateOf(true) }
     var updateInfo by remember { mutableStateOf<ReleaseInfo?>(null) }
     var updateStatus by remember { mutableStateOf("Tap Check Now to check GitHub Releases.") }
     var downloadProgress by remember { mutableStateOf<Float?>(null) }
@@ -112,60 +158,216 @@ private fun VesperAppShell(
         onStateUpdated(parsed)
     }
 
+    // Initialize Rust core off the main thread while the animated splash plays
     LaunchedEffect(Unit) {
+        val started = System.currentTimeMillis()
+        val initRaw = withContext(Dispatchers.IO) { VesperNative.initEngine(dataDir) }
+        applyJson(initRaw)
+        engineReady = true
+        val elapsed = System.currentTimeMillis() - started
+        val remaining = (1100L - elapsed).coerceAtLeast(0L)
+        if (remaining > 0L) delay(remaining)
+        showSplash = false
+    }
+
+    LaunchedEffect(engineReady) {
+        if (!engineReady) return@LaunchedEffect
         VesperUpdater.checkForUpdate().onSuccess { rel ->
             updateInfo = rel
             updateStatus = if (rel.isNewer) "New version ${rel.tagName} available." else "You are on the latest version (v${BuildConfig.VERSION_NAME})."
         }
     }
 
-    when (route) {
-        VesperRoute.HOME -> VesperHomeScreen(
-            state = uiState,
-            updateInfo = updateInfo,
-            updateStatus = updateStatus,
-            downloadProgress = downloadProgress,
-            onOpenChoirSync = { route = VesperRoute.CHOIRSYNC },
-            onOpenWorshipPresent = { route = VesperRoute.WORSHIP_PRESENT },
-            onCheckUpdate = {
-                scope.launch {
-                    updateStatus = "Checking GitHub Releases..."
-                    VesperUpdater.checkForUpdate()
-                        .onSuccess { rel ->
-                            updateInfo = rel
-                            updateStatus = if (rel.isNewer) "New version ${rel.tagName} ready to install." else "Up to date (v${BuildConfig.VERSION_NAME})."
+    // Prevent system back button from unexpectedly closing the app from sub-screens
+    BackHandler(enabled = route != VesperRoute.HOME) {
+        route = VesperRoute.HOME
+    }
+
+    Box(modifier = Modifier.fillMaxSize().background(ObsidianCanvas)) {
+        if (engineReady) {
+            when (route) {
+                VesperRoute.HOME -> VesperHomeScreen(
+                    state = uiState,
+                    updateInfo = updateInfo,
+                    updateStatus = updateStatus,
+                    downloadProgress = downloadProgress,
+                    onOpenChoirSync = { route = VesperRoute.CHOIRSYNC },
+                    onOpenWorshipPresent = { route = VesperRoute.WORSHIP_PRESENT },
+                    onCheckUpdate = {
+                        scope.launch {
+                            updateStatus = "Checking GitHub Releases..."
+                            VesperUpdater.checkForUpdate()
+                                .onSuccess { rel ->
+                                    updateInfo = rel
+                                    updateStatus = if (rel.isNewer) "New version ${rel.tagName} ready to install." else "Up to date (v${BuildConfig.VERSION_NAME})."
+                                }
+                                .onFailure { updateStatus = "Check failed: ${it.message}" }
                         }
-                        .onFailure { updateStatus = "Check failed: ${it.message}" }
-                }
-            },
-            onDownloadUpdate = { rel ->
-                scope.launch {
-                    downloadProgress = 0f
-                    updateStatus = "Downloading ${rel.apkName}..."
-                    VesperUpdater.downloadAndInstall(context, rel) { downloadProgress = it }
-                        .onSuccess {
-                            downloadProgress = null
-                            updateStatus = "Installer opened for ${rel.tagName}."
+                    },
+                    onDownloadUpdate = { rel ->
+                        scope.launch {
+                            downloadProgress = 0f
+                            updateStatus = "Downloading ${rel.apkName}..."
+                            VesperUpdater.downloadAndInstall(context, rel) { downloadProgress = it }
+                                .onSuccess {
+                                    downloadProgress = null
+                                    updateStatus = "Installer opened for ${rel.tagName}."
+                                }
+                                .onFailure {
+                                    downloadProgress = null
+                                    updateStatus = "Download failed: ${it.message}"
+                                }
                         }
-                        .onFailure {
-                            downloadProgress = null
-                            updateStatus = "Download failed: ${it.message}"
-                        }
+                    }
+                )
+
+                VesperRoute.CHOIRSYNC -> ChoirSyncScreen(
+                    state = uiState,
+                    onApplyJson = ::applyJson,
+                    onBackHome = { route = VesperRoute.HOME }
+                )
+
+                VesperRoute.WORSHIP_PRESENT -> WorshipPresentScreen(
+                    state = uiState,
+                    hasExternalDisplay = hasExternalDisplay(),
+                    onApplyJson = ::applyJson,
+                    onBackHome = { route = VesperRoute.HOME }
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showSplash,
+            exit = fadeOut(animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing))
+        ) {
+            VesperSplashScreen(engineReady = engineReady)
+        }
+    }
+}
+
+@Composable
+private fun VesperSplashScreen(engineReady: Boolean) {
+    val logoScale = remember { Animatable(0.76f) }
+    val logoAlpha = remember { Animatable(0f) }
+    val textAlpha = remember { Animatable(0f) }
+    val textOffsetY = remember { Animatable(14f) }
+    val sheenProgress = remember { Animatable(0f) }
+
+    LaunchedEffect(Unit) {
+        launch {
+            logoAlpha.animateTo(1f, tween(380, easing = FastOutSlowInEasing))
+        }
+        launch {
+            logoScale.animateTo(
+                1f,
+                spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow)
+            )
+        }
+        delay(160)
+        launch {
+            textAlpha.animateTo(1f, tween(420, easing = FastOutSlowInEasing))
+        }
+        launch {
+            textOffsetY.animateTo(0f, tween(420, easing = FastOutSlowInEasing))
+        }
+        delay(120)
+        sheenProgress.animateTo(1f, tween(650, easing = FastOutSlowInEasing))
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ObsidianCanvas),
+        contentAlignment = Alignment.Center
+    ) {
+        // Subtle radial midnight-cobalt studio glow behind emblem
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color(0x382563EB),
+                        Color(0x14133375),
+                        Color.Transparent
+                    ),
+                    center = Offset(size.width / 2f, size.height * 0.44f),
+                    radius = size.minDimension * 0.58f
+                ),
+                center = Offset(size.width / 2f, size.height * 0.44f),
+                radius = size.minDimension * 0.58f
+            )
+        }
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(horizontal = 32.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .scale(logoScale.value)
+                    .alpha(logoAlpha.value)
+            ) {
+                VesperEmblem(modifier = Modifier.size(96.dp))
+                // Diagonal light sheen sweep
+                Canvas(
+                    modifier = Modifier
+                        .size(96.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                ) {
+                    val p = sheenProgress.value
+                    if (p in 0.01f..0.99f) {
+                        val x = (p * 2.2f - 0.6f) * size.width
+                        drawRect(
+                            brush = Brush.linearGradient(
+                                colors = listOf(Color.Transparent, Color(0x45FFFFFF), Color.Transparent),
+                                start = Offset(x - size.width * 0.25f, 0f),
+                                end = Offset(x + size.width * 0.25f, size.height)
+                            )
+                        )
+                    }
                 }
             }
-        )
 
-        VesperRoute.CHOIRSYNC -> ChoirSyncScreen(
-            state = uiState,
-            onApplyJson = ::applyJson,
-            onBackHome = { route = VesperRoute.HOME }
-        )
+            Spacer(Modifier.height(22.dp))
 
-        VesperRoute.WORSHIP_PRESENT -> WorshipPresentScreen(
-            state = uiState,
-            hasExternalDisplay = hasExternalDisplay(),
-            onApplyJson = ::applyJson,
-            onBackHome = { route = VesperRoute.HOME }
-        )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .alpha(textAlpha.value)
+                    .offset(y = textOffsetY.value.dp)
+            ) {
+                Text(
+                    text = "VESPER",
+                    color = TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 28.sp,
+                    letterSpacing = 7.sp
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "WORSHIP  ·  REHEARSE  ·  PRESENT",
+                    color = TextSecondary,
+                    fontSize = 11.sp,
+                    letterSpacing = 2.2.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Spacer(Modifier.height(28.dp))
+                LinearProgressIndicator(
+                    color = ChoirCobalt,
+                    trackColor = SlateElevated,
+                    modifier = Modifier
+                        .width(128.dp)
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = if (engineReady) "Ready" else "Starting Rust Core…",
+                    color = TextSecondary.copy(alpha = 0.72f),
+                    fontSize = 11.sp,
+                    letterSpacing = 0.6.sp
+                )
+            }
+        }
     }
 }
