@@ -30,6 +30,8 @@ pub struct Resolved {
     pub title: String,
     pub duration_ms: u64,
     pub size: Option<u64>,
+    #[serde(default)]
+    pub download_user_agent: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -224,55 +226,165 @@ impl Resolver for RustyYtdlResolver {
             title: info.video_details.title.clone(),
             duration_ms,
             size,
+            download_user_agent: None,
         })
     }
 }
 
+#[derive(Clone)]
+pub struct InnertubeProfile {
+    pub name: &'static str,
+    pub client_id: &'static str,
+    pub client_name: &'static str,
+    pub client_version: &'static str,
+    pub user_agent: &'static str,
+    pub device_make: Option<&'static str>,
+    pub device_model: Option<&'static str>,
+    pub os_name: Option<&'static str>,
+    pub os_version: Option<&'static str>,
+    pub android_sdk_version: Option<u32>,
+}
+
 pub struct InnertubeResolver {
     endpoint: String,
+    profile: InnertubeProfile,
 }
 
 impl InnertubeResolver {
-    pub fn new() -> Self {
-        Self {
-            endpoint: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false".to_string(),
-        }
+    pub fn visionos() -> Self {
+        Self::with_profile(
+            "https://www.youtube.com/youtubei/v1/player?prettyPrint=false".to_string(),
+            InnertubeProfile {
+                name: "VISIONOS",
+                client_id: "101",
+                client_name: "VISIONOS",
+                client_version: "1.02",
+                user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+                device_make: Some("Apple"),
+                device_model: Some("RealityDevice17,1"),
+                os_name: Some("visionOS"),
+                os_version: Some("26.5.23O471"),
+                android_sdk_version: None,
+            },
+        )
+    }
+
+    pub fn ios_producer() -> Self {
+        Self::with_profile(
+            "https://www.youtube.com/youtubei/v1/player?prettyPrint=false".to_string(),
+            InnertubeProfile {
+                name: "IOS_PRODUCER",
+                client_id: "92",
+                client_name: "IOS_PRODUCER",
+                client_version: "0.147.945",
+                user_agent: "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+                device_make: Some("Apple"),
+                device_model: Some("iPhone16,2"),
+                os_name: Some("iPhone"),
+                os_version: Some("18.3.2.22D82"),
+                android_sdk_version: None,
+            },
+        )
+    }
+
+    pub fn android_vr() -> Self {
+        Self::with_profile(
+            "https://www.youtube.com/youtubei/v1/player?prettyPrint=false".to_string(),
+            InnertubeProfile {
+                name: "ANDROID_VR",
+                client_id: "28",
+                client_name: "ANDROID_VR",
+                client_version: "1.71.26",
+                user_agent: "com.google.android.apps.youtube.vr.oculus/1.71.26 (Linux; U; Android 14; eureka-user Build/UKQ1.231207.002) gzip",
+                device_make: Some("Oculus"),
+                device_model: Some("Quest 3"),
+                os_name: Some("Android"),
+                os_version: Some("14"),
+                android_sdk_version: Some(34),
+            },
+        )
+    }
+
+    pub fn android() -> Self {
+        Self::with_profile(
+            "https://www.youtube.com/youtubei/v1/player?prettyPrint=false".to_string(),
+            InnertubeProfile {
+                name: "ANDROID",
+                client_id: "3",
+                client_name: "ANDROID",
+                client_version: "21.26.364",
+                user_agent: "com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip",
+                device_make: None,
+                device_model: None,
+                os_name: Some("Android"),
+                os_version: Some("11"),
+                android_sdk_version: Some(30),
+            },
+        )
     }
 
     pub fn with_endpoint(endpoint: String) -> Self {
-        Self { endpoint }
+        let mut s = Self::visionos();
+        s.endpoint = endpoint;
+        s
     }
 
-    async fn resolve_with_profile(
-        &self,
-        client: &reqwest::Client,
-        video_id: &str,
-        client_id: &str,
-        client_version: &str,
-        ua: &str,
-        client_ctx: serde_json::Value,
-    ) -> Result<Resolved, IngestError> {
+    pub fn with_profile(endpoint: String, profile: InnertubeProfile) -> Self {
+        Self { endpoint, profile }
+    }
+}
+
+#[async_trait]
+impl Resolver for InnertubeResolver {
+    async fn resolve(&self, url: &str) -> Result<Resolved, IngestError> {
+        let video_id = normalize_youtube_id(url)?;
+        let client = build_http_client(20)?;
+        let p = &self.profile;
+
+        let mut client_obj = serde_json::Map::new();
+        client_obj.insert("clientName".into(), serde_json::Value::String(p.client_name.into()));
+        client_obj.insert("clientVersion".into(), serde_json::Value::String(p.client_version.into()));
+        client_obj.insert("userAgent".into(), serde_json::Value::String(p.user_agent.into()));
+        client_obj.insert("hl".into(), serde_json::Value::String("en".into()));
+        client_obj.insert("gl".into(), serde_json::Value::String("US".into()));
+        if let Some(v) = p.device_make {
+            client_obj.insert("deviceMake".into(), serde_json::Value::String(v.into()));
+        }
+        if let Some(v) = p.device_model {
+            client_obj.insert("deviceModel".into(), serde_json::Value::String(v.into()));
+        }
+        if let Some(v) = p.os_name {
+            client_obj.insert("osName".into(), serde_json::Value::String(v.into()));
+        }
+        if let Some(v) = p.os_version {
+            client_obj.insert("osVersion".into(), serde_json::Value::String(v.into()));
+        }
+        if let Some(v) = p.android_sdk_version {
+            client_obj.insert("androidSdkVersion".into(), serde_json::Value::Number(v.into()));
+        }
+
         let body = serde_json::json!({
             "videoId": video_id,
-            "context": { "client": client_ctx },
+            "context": { "client": serde_json::Value::Object(client_obj) },
             "contentCheckOk": true,
             "racyCheckOk": true
         });
         let resp = client
             .post(&self.endpoint)
             .header(CONTENT_TYPE, "application/json")
-            .header(USER_AGENT, ua)
-            .header("X-YouTube-Client-Name", client_id)
-            .header("X-YouTube-Client-Version", client_version)
+            .header(USER_AGENT, p.user_agent)
+            .header("X-YouTube-Client-Name", p.client_id)
+            .header("X-YouTube-Client-Version", p.client_version)
             .header("Origin", "https://www.youtube.com")
             .json(&body)
             .send()
             .await
-            .map_err(|e| IngestError::Network(format!("Innertube request failed: {}", e)))?;
+            .map_err(|e| IngestError::Network(format!("{} request failed: {}", p.name, e)))?;
 
         if !resp.status().is_success() {
             return Err(IngestError::ExtractorOutdated(format!(
-                "Innertube HTTP {}",
+                "{} HTTP {}",
+                p.name,
                 resp.status()
             )));
         }
@@ -280,7 +392,7 @@ impl InnertubeResolver {
         let json: serde_json::Value = resp
             .json()
             .await
-            .map_err(|e| IngestError::Decode(format!("Invalid Innertube JSON: {}", e)))?;
+            .map_err(|e| IngestError::Decode(format!("Invalid {} JSON: {}", p.name, e)))?;
 
         let status = json
             .pointer("/playabilityStatus/status")
@@ -300,13 +412,13 @@ impl InnertubeResolver {
                 IngestError::AgeRestricted(reason)
             } else if status == "LOGIN_REQUIRED" {
                 IngestError::ExtractorOutdated(if reason.is_empty() {
-                    "YouTube requested sign-in".into()
+                    format!("{} requested sign-in", p.name)
                 } else {
                     reason
                 })
             } else {
                 IngestError::Unavailable(if reason.is_empty() {
-                    format!("Playability status: {}", status)
+                    format!("{} status: {}", p.name, status)
                 } else {
                     reason
                 })
@@ -384,7 +496,7 @@ impl InnertubeResolver {
             .or_else(|| audio_formats.into_iter().max_by_key(|(_, _, br, _, _)| *br))
             .or_else(|| muxed.iter().filter_map(extract_fmt).min_by_key(|(_, _, br, _, _)| *br))
             .ok_or_else(|| {
-                IngestError::ExtractorOutdated("Innertube returned no direct audio stream URL".into())
+                IngestError::ExtractorOutdated(format!("{} returned no direct audio stream URL", p.name))
             })?;
 
         Ok(Resolved {
@@ -393,64 +505,8 @@ impl InnertubeResolver {
             title,
             duration_ms,
             size: chosen.3,
+            download_user_agent: Some(p.user_agent.to_string()),
         })
-    }
-}
-
-#[async_trait]
-impl Resolver for InnertubeResolver {
-    async fn resolve(&self, url: &str) -> Result<Resolved, IngestError> {
-        let video_id = normalize_youtube_id(url)?;
-        let client = build_http_client(20)?;
-
-        let ios_ctx = serde_json::json!({
-            "clientName": "IOS",
-            "clientVersion": "20.10.4",
-            "deviceMake": "Apple",
-            "deviceModel": "iPhone16,2",
-            "osName": "iPhone",
-            "osVersion": "18.3.2.22D82",
-            "hl": "en",
-            "gl": "US"
-        });
-        match self
-            .resolve_with_profile(
-                &client,
-                &video_id,
-                "5",
-                "20.10.4",
-                "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-                ios_ctx,
-            )
-            .await
-        {
-            Ok(r) => return Ok(r),
-            Err(IngestError::Live(m)) => return Err(IngestError::Live(m)),
-            Err(IngestError::AgeRestricted(m)) => return Err(IngestError::AgeRestricted(m)),
-            Err(first_err) => {
-                let vr_ctx = serde_json::json!({
-                    "clientName": "ANDROID_VR",
-                    "clientVersion": "1.65.10",
-                    "deviceMake": "Oculus",
-                    "deviceModel": "Quest 3",
-                    "osName": "Android",
-                    "osVersion": "12L",
-                    "androidSdkVersion": 32,
-                    "hl": "en",
-                    "gl": "US"
-                });
-                self.resolve_with_profile(
-                    &client,
-                    &video_id,
-                    "28",
-                    "1.65.10",
-                    "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-                    vr_ctx,
-                )
-                .await
-                .map_err(|_| first_err)
-            }
-        }
     }
 }
 
@@ -534,6 +590,7 @@ impl Resolver for CobaltResolver {
             title: parsed.filename.unwrap_or_else(|| format!("YouTube {}", video_id)),
             duration_ms: 0,
             size: None,
+            download_user_agent: None,
         })
     }
 }
@@ -554,30 +611,53 @@ impl CachedYouTubeResolver {
     pub fn with_cobalt_instance(cobalt_url: String) -> Self {
         Self {
             resolvers: vec![
+                Box::new(InnertubeResolver::visionos()),
+                Box::new(InnertubeResolver::ios_producer()),
+                Box::new(InnertubeResolver::android_vr()),
+                Box::new(InnertubeResolver::android()),
                 Box::new(RustyYtdlResolver),
-                Box::new(InnertubeResolver::new()),
                 Box::new(CobaltResolver::new(cobalt_url)),
             ],
             cache: Mutex::new(HashMap::new()),
         }
     }
 
+    pub fn invalidate(&self, video_id: &str) {
+        if let Ok(mut guard) = self.cache.lock() {
+            guard.remove(video_id);
+        }
+    }
+
     pub async fn resolve_cached(&self, url: &str) -> Result<Resolved, IngestError> {
+        let (r, _) = self.resolve_from_index(url, 0, true).await?;
+        Ok(r)
+    }
+
+    /// Resolves starting from `start_idx`, returning `(Resolved, winning_index)`.
+    pub async fn resolve_from_index(
+        &self,
+        url: &str,
+        start_idx: usize,
+        allow_cache: bool,
+    ) -> Result<(Resolved, usize), IngestError> {
         let vid = normalize_youtube_id(url)?;
-        if let Ok(guard) = self.cache.lock() {
-            if let Some((ts, res)) = guard.get(&vid) {
-                if ts.elapsed() < Duration::from_secs(CACHE_TTL_SECS) {
-                    return Ok(res.clone());
+        if allow_cache && start_idx == 0 {
+            if let Ok(guard) = self.cache.lock() {
+                if let Some((ts, res)) = guard.get(&vid) {
+                    if ts.elapsed() < Duration::from_secs(CACHE_TTL_SECS) {
+                        return Ok((res.clone(), 0));
+                    }
                 }
             }
         }
         let mut first_err: Option<IngestError> = None;
-        let mut resolved_opt: Option<Resolved> = None;
-        for resolver in &self.resolvers {
+        for (idx, resolver) in self.resolvers.iter().enumerate().skip(start_idx) {
             match resolver.resolve(&vid).await {
                 Ok(r) if has_valid_http_url(&r.audio_url) => {
-                    resolved_opt = Some(r);
-                    break;
+                    if let Ok(mut guard) = self.cache.lock() {
+                        guard.insert(vid, (Instant::now(), r.clone()));
+                    }
+                    return Ok((r, idx));
                 }
                 Ok(_) => {
                     if first_err.is_none() {
@@ -593,18 +673,13 @@ impl CachedYouTubeResolver {
                 }
             }
         }
-        let resolved = match resolved_opt {
-            Some(r) => r,
-            None => {
-                return Err(first_err.unwrap_or_else(|| {
-                    IngestError::ExtractorOutdated("No YouTube resolver succeeded".into())
-                }))
-            }
-        };
-        if let Ok(mut guard) = self.cache.lock() {
-            guard.insert(vid, (Instant::now(), resolved.clone()));
-        }
-        Ok(resolved)
+        Err(first_err.unwrap_or_else(|| {
+            IngestError::ExtractorOutdated("No YouTube resolver succeeded".into())
+        }))
+    }
+
+    pub fn resolver_count(&self) -> usize {
+        self.resolvers.len()
     }
 }
 
@@ -680,12 +755,79 @@ pub async fn ingest(
         });
     }
 
-    let (resolved, source_label) = match &source {
+    let client = build_http_client(60)?;
+    let part_path: PathBuf = incoming_dir.join(unique_part_name());
+    check_cancel(&cancel, &part_path).await?;
+
+    let (resolved, source_label, mut resp) = match &source {
         IngestSource::YouTube(raw_url) => {
             let vid = normalize_youtube_id(raw_url)?;
-            let r = yt_resolver.resolve_cached(&vid).await?;
             let label = format!("YouTube ({})", vid);
-            (r, label)
+            let mut next_idx: usize = 0;
+            let mut use_cache = true;
+            let mut last_err: Option<IngestError> = None;
+            let mut winner: Option<(Resolved, reqwest::Response)> = None;
+
+            while next_idx < yt_resolver.resolver_count() {
+                check_cancel(&cancel, &part_path).await?;
+                let (cand, won_idx) = match yt_resolver.resolve_from_index(&vid, next_idx, use_cache).await {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        if last_err.is_none() {
+                            last_err = Some(e);
+                        }
+                        break;
+                    }
+                };
+                let ua = cand.download_user_agent.as_deref().unwrap_or(VESPER_USER_AGENT);
+                let existing_len = fs::metadata(&part_path).await.map(|m| m.len()).unwrap_or(0);
+                let mut req = client.get(cand.audio_url.trim()).header(USER_AGENT, ua);
+                if existing_len > 0 {
+                    req = req.header(RANGE, format!("bytes={}-", existing_len));
+                }
+                match req.send().await {
+                    Ok(r) if r.status().is_success() => {
+                        winner = Some((cand, r));
+                        break;
+                    }
+                    Ok(r) if r.status().as_u16() == 403 || r.status().as_u16() == 410 => {
+                        yt_resolver.invalidate(&vid);
+                        last_err = Some(IngestError::Network(format!(
+                            "Download returned HTTP {}",
+                            r.status()
+                        )));
+                        next_idx = won_idx + 1;
+                        use_cache = false;
+                        continue;
+                    }
+                    Ok(r) => {
+                        let _ = fs::remove_file(&part_path).await;
+                        return Err(IngestError::Network(format!(
+                            "Download returned HTTP {}",
+                            r.status()
+                        )));
+                    }
+                    Err(e) => {
+                        let _ = fs::remove_file(&part_path).await;
+                        let detail = if e.is_builder() {
+                            format!("{:?}", e)
+                        } else {
+                            e.to_string()
+                        };
+                        return Err(IngestError::Network(detail));
+                    }
+                }
+            }
+
+            match winner {
+                Some((r, resp)) => (r, label, resp),
+                None => {
+                    let _ = fs::remove_file(&part_path).await;
+                    return Err(last_err.unwrap_or_else(|| {
+                        IngestError::Network("All YouTube audio stream sources returned HTTP 403".into())
+                    }));
+                }
+            }
         }
         IngestSource::DirectUrl(raw_url) => {
             let parsed = reqwest::Url::parse(raw_url.trim())
@@ -702,49 +844,28 @@ pub async fn ingest(
                 title,
                 duration_ms: 0,
                 size: None,
+                download_user_agent: None,
             };
-            (r, "Direct URL".to_string())
+            let existing_len = fs::metadata(&part_path).await.map(|m| m.len()).unwrap_or(0);
+            let mut req = client.get(r.audio_url.trim()).header(USER_AGENT, VESPER_USER_AGENT);
+            if existing_len > 0 {
+                req = req.header(RANGE, format!("bytes={}-", existing_len));
+            }
+            let resp = match req.send().await {
+                Ok(resp) => resp,
+                Err(e) => {
+                    let _ = fs::remove_file(&part_path).await;
+                    return Err(IngestError::Network(e.to_string()));
+                }
+            };
+            if !resp.status().is_success() {
+                let code = resp.status();
+                let _ = fs::remove_file(&part_path).await;
+                return Err(IngestError::Network(format!("Download returned HTTP {}", code)));
+            }
+            (r, "Direct URL".to_string(), resp)
         }
     };
-
-    let part_path: PathBuf = incoming_dir.join(unique_part_name());
-    check_cancel(&cancel, &part_path).await?;
-
-    let client = build_http_client(60)?;
-
-    if !has_valid_http_url(&resolved.audio_url) {
-        let _ = fs::remove_file(&part_path).await;
-        return Err(IngestError::ExtractorOutdated(
-            "Resolved audio URL was empty or malformed".into(),
-        ));
-    }
-
-    let existing_len = fs::metadata(&part_path).await.map(|m| m.len()).unwrap_or(0);
-    let mut req = client
-        .get(resolved.audio_url.trim())
-        .header(USER_AGENT, VESPER_USER_AGENT);
-    if existing_len > 0 {
-        req = req.header(RANGE, format!("bytes={}-", existing_len));
-    }
-
-    let mut resp = match req.send().await {
-        Ok(r) => r,
-        Err(e) => {
-            let _ = fs::remove_file(&part_path).await;
-            let detail = if e.is_builder() {
-                format!("{:?}", e)
-            } else {
-                e.to_string()
-            };
-            return Err(IngestError::Network(detail));
-        }
-    };
-
-    if !resp.status().is_success() {
-        let code = resp.status();
-        let _ = fs::remove_file(&part_path).await;
-        return Err(IngestError::Network(format!("Download returned HTTP {}", code)));
-    }
 
     let total_bytes = resp.content_length().or(resolved.size);
     let mut file = OpenOptions::new()
