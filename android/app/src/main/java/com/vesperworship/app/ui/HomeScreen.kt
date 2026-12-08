@@ -37,7 +37,11 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -48,7 +52,9 @@ import androidx.core.content.FileProvider
 import com.vesperworship.app.BuildConfig
 import com.vesperworship.app.model.VesperUiState
 import com.vesperworship.app.ui.theme.*
+import com.vesperworship.app.updater.LocalApkShareServer
 import com.vesperworship.app.updater.ReleaseInfo
+import com.vesperworship.app.updater.VesperQrCodeBox
 import java.io.File
 
 private val StudioObsidian = Color(0xFF05070B)
@@ -72,6 +78,7 @@ fun VesperHomeScreen(
     onDownloadUpdate: (ReleaseInfo) -> Unit
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
     var activeModal by remember { mutableStateOf<String?>(null) }
 
@@ -161,7 +168,14 @@ fun VesperHomeScreen(
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularGlassIconButton(
+                            icon = Icons.Default.QrCode2,
+                            contentDescription = "Share Vesper Offline"
+                        ) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            activeModal = "share"
+                        }
                         CircularGlassIconButton(
                             icon = Icons.Default.NotificationsNone,
                             contentDescription = "Announcements",
@@ -360,7 +374,10 @@ fun VesperHomeScreen(
                         lineHeight = 19.sp
                     )
                     HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
-                    SettingsActionRow(Icons.Default.Share, "Share Vesper APK") {
+                    SettingsActionRow(Icons.Default.QrCode2, "Share Offline via QR / Wi-Fi") {
+                        activeModal = "share"
+                    }
+                    SettingsActionRow(Icons.Default.Share, "Share via Nearby / Bluetooth") {
                         activeModal = null
                         shareInstalledApk(context)
                     }
@@ -377,6 +394,12 @@ fun VesperHomeScreen(
                     Text("Done", color = ChampagneGold)
                 }
             }
+        )
+
+        "share" -> OfflineShareQrDialog(
+            onCopyUrl = { url -> clipboard.setText(AnnotatedString(url)) },
+            onSystemShare = { shareInstalledApk(context) },
+            onDismiss = { activeModal = null }
         )
 
         "about" -> InfoDialog(
@@ -444,9 +467,17 @@ private fun CircularGlassIconButton(
     dotColor: Color = ChoirCobalt,
     onClick: () -> Unit
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.90f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "iconBtnScale"
+    )
     Box(
         modifier = Modifier
-            .size(40.dp)
+            .size(38.dp)
+            .scale(scale)
             .clip(CircleShape)
             .background(
                 Brush.verticalGradient(
@@ -460,7 +491,7 @@ private fun CircularGlassIconButton(
                 ),
                 shape = CircleShape
             )
-            .clickable(onClick = onClick),
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(
@@ -842,11 +873,19 @@ private fun DockItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.92f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "dockScale"
+    )
     val tint = if (highlighted) Color(0xFFF8FAFC) else Color(0xFF94A3B8)
     Column(
         modifier = modifier
+            .scale(scale)
             .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
@@ -1052,4 +1091,105 @@ private fun shareInstalledApk(context: android.content.Context) {
         }
         context.startActivity(Intent.createChooser(fallback, "Share Vesper Link"))
     }
+}
+
+
+@Composable
+private fun OfflineShareQrDialog(
+    onCopyUrl: (String) -> Unit,
+    onSystemShare: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var shareUrl by remember { mutableStateOf<String?>(null) }
+    var copied by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        shareUrl = LocalApkShareServer.start(context)
+        onDispose { LocalApkShareServer.stop() }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF0E131D),
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Share Vesper Offline", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Text("Local Wi-Fi / Hotspot • No Internet Needed", color = ChoirCobalt, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                val url = shareUrl
+                if (url != null) {
+                    VesperQrCodeBox(content = url, size = 196.dp)
+                    Text(
+                        "Connect another phone to the same Wi-Fi or your Hotspot, then scan this QR code with their camera to download Vesper directly.",
+                        color = TextSecondary,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xCC161E2B))
+                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
+                            .clickable {
+                                onCopyUrl(url)
+                                copied = true
+                            }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            url,
+                            color = Color(0xFF93C5FD),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (copied) "Copied" else "Copy",
+                            color = if (copied) ChampagneGold else TextSecondary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                } else {
+                    Text(
+                        "Could not start local Wi-Fi server. You can still share Vesper offline using Nearby Share or Bluetooth below.",
+                        color = TextSecondary,
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onSystemShare,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
+                ) {
+                    Icon(Icons.Default.Share, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Text("Share via Nearby / Bluetooth", color = TextPrimary, fontSize = 13.sp)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Done", color = ChampagneGold, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    )
 }

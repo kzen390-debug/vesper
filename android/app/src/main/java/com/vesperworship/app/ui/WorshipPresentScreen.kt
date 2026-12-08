@@ -1,11 +1,25 @@
 package com.vesperworship.app.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -16,7 +30,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -27,6 +48,12 @@ import com.vesperworship.app.model.*
 import com.vesperworship.app.nativebridge.VesperNative
 import com.vesperworship.app.ui.components.*
 import com.vesperworship.app.ui.theme.*
+import com.vesperworship.app.updater.VesperQrCodeBox
+
+private val StageObsidian = Color(0xFF05070B)
+private val StageSmokedCard = Color(0xD9111620)
+private val StageChampagne = Color(0xFFE5C185)
+private val StageChampagneFill = Color(0xE6281F12)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -37,7 +64,8 @@ fun WorshipPresentScreen(
     onBackHome: () -> Unit,
     initialTab: Int = 0
 ) {
-    var activeTab by remember(initialTab) { mutableIntStateOf(initialTab) } // 0=Bible, 1=Songs, 2=Service, 3=Themes, 4=More
+    val haptic = LocalHapticFeedback.current
+    var activeTab by remember(initialTab) { mutableIntStateOf(initialTab) } // 0=Bible, 1=Songs, 2=Service, 3=Themes, 4=Display
     var confirmExit by remember { mutableStateOf(false) }
 
     val outputActive = state.liveStatus == "LIVE" || state.lanRunning
@@ -47,136 +75,238 @@ fun WorshipPresentScreen(
     }
 
     VesperAmbientBackground(accent = WorshipGold) {
-    Scaffold(
-        containerColor = Color.Transparent,
-        topBar = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(SlateCard)
-                    .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+        Scaffold(
+            containerColor = Color.Transparent,
+            topBar = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xDB0A0E17))
+                        .statusBarsPadding()
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = ::requestLeave) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Home", tint = TextPrimary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            StageBouncyIconButton(
+                                icon = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Home",
+                                tint = TextPrimary
+                            ) { requestLeave() }
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    "Worship Present",
+                                    color = Color(0xFFF8FAFC),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 18.sp,
+                                    letterSpacing = (-0.3).sp
+                                )
+                                Text(
+                                    "Stage Console · Projection",
+                                    color = StageChampagne,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
                         }
-                        Text("Worship Present", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            StatusBadgePill(
+                                label = if (hasExternalDisplay) "HDMI" else "LOCAL",
+                                active = hasExternalDisplay,
+                                activeColor = StageChampagne
+                            )
+                            if (state.lanRunning) {
+                                StatusBadgePill(
+                                    label = "LAN",
+                                    active = true,
+                                    activeColor = ChoirCobalt
+                                )
+                            }
+                        }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (hasExternalDisplay) {
-                            Icon(Icons.Default.Tv, contentDescription = "Projector connected", tint = WorshipGold, modifier = Modifier.size(18.dp))
+
+                    Spacer(Modifier.height(10.dp))
+                    // Framed Smoked-Glass 16:9 Live Stage Monitor
+                    StagePreviewCanvas(state = state)
+                    Spacer(Modifier.height(10.dp))
+
+                    // Tactile Animated Black · Logo · Live + Slide Step Bar
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val slide = state.liveSlide
+                        StageBouncyIconButton(
+                            icon = Icons.Default.ChevronLeft,
+                            contentDescription = "Previous page",
+                            enabled = slide != null && slide.currentPage > 0,
+                            tint = if (slide != null && slide.currentPage > 0) TextPrimary else TextTertiary
+                        ) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onApplyJson(VesperNative.stepLivePage(-1))
                         }
-                        if (state.lanRunning) {
-                            Icon(Icons.Default.WifiTethering, contentDescription = "LAN Receiver active", tint = ChoirCobalt, modifier = Modifier.size(18.dp))
+
+                        StageModePill(
+                            label = "Black",
+                            selected = state.liveStatus == "BLACKOUT",
+                            activeBg = Color(0xFF000000),
+                            activeFg = Color(0xFFF8FAFC),
+                            activeBorder = Color.White.copy(alpha = 0.35f),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onApplyJson(VesperNative.setOutputMode("BLACKOUT"))
+                        }
+                        StageModePill(
+                            label = "Logo",
+                            selected = state.liveStatus == "LOGO",
+                            activeBg = StageChampagneFill,
+                            activeFg = StageChampagne,
+                            activeBorder = StageChampagne.copy(alpha = 0.65f),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onApplyJson(VesperNative.setOutputMode("LOGO"))
+                        }
+                        StageModePill(
+                            label = "Live",
+                            selected = state.liveStatus == "LIVE",
+                            activeBg = LiveRed,
+                            activeFg = Color.White,
+                            activeBorder = Color.White.copy(alpha = 0.35f),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onApplyJson(VesperNative.setOutputMode("LIVE"))
+                        }
+
+                        StageBouncyIconButton(
+                            icon = Icons.Default.ChevronRight,
+                            contentDescription = "Next page",
+                            enabled = slide != null && slide.currentPage + 1 < slide.pages.size,
+                            tint = if (slide != null && slide.currentPage + 1 < slide.pages.size) TextPrimary else TextTertiary
+                        ) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onApplyJson(VesperNative.stepLivePage(1))
                         }
                     }
                 }
-
-                Spacer(Modifier.height(6.dp))
-                // Fixed 16:9 Live Stage Preview Canvas
-                StagePreviewCanvas(state = state)
-                Spacer(Modifier.height(8.dp))
-
-                // Compact Black · Logo · Live + Slide Step Controls
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            },
+            bottomBar = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
                 ) {
-                    val slide = state.liveSlide
-                    IconButton(
-                        onClick = { onApplyJson(VesperNative.stepLivePage(-1)) },
-                        enabled = slide != null && slide.currentPage > 0,
-                        modifier = Modifier.size(36.dp)
-                    ) { Icon(Icons.Default.ChevronLeft, contentDescription = "Previous page") }
-
-                    ModePill("Black", state.liveStatus == "BLACKOUT", Color.Black, TextPrimary, Modifier.weight(1f)) {
-                        onApplyJson(VesperNative.setOutputMode("BLACKOUT"))
-                    }
-                    ModePill("Logo", state.liveStatus == "LOGO", SlateElevated, WorshipGold, Modifier.weight(1f)) {
-                        onApplyJson(VesperNative.setOutputMode("LOGO"))
-                    }
-                    ModePill("Live", state.liveStatus == "LIVE", LiveRed, TextPrimary, Modifier.weight(1f)) {
-                        onApplyJson(VesperNative.setOutputMode("LIVE"))
-                    }
-
-                    IconButton(
-                        onClick = { onApplyJson(VesperNative.stepLivePage(1)) },
-                        enabled = slide != null && slide.currentPage + 1 < slide.pages.size,
-                        modifier = Modifier.size(36.dp)
-                    ) { Icon(Icons.Default.ChevronRight, contentDescription = "Next page") }
-                }
-            }
-        },
-        bottomBar = {
-            NavigationBar(containerColor = Color(0xD90E1420)) {
-                val tabs = listOf(
-                    Triple("Bible", Icons.Default.MenuBook, 0),
-                    Triple("Songs", Icons.Default.MusicNote, 1),
-                    Triple("Service", Icons.Default.FormatListNumbered, 2),
-                    Triple("Themes", Icons.Default.Palette, 3),
-                    Triple("More", Icons.Default.Tune, 4)
-                )
-                tabs.forEach { (label, icon, idx) ->
-                    NavigationBarItem(
-                        selected = activeTab == idx,
-                        onClick = { activeTab = idx },
-                        icon = { Icon(icon, contentDescription = label) },
-                        label = { Text(label, fontSize = 11.sp) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = ObsidianCanvas,
-                            selectedTextColor = WorshipGold,
-                            indicatorColor = WorshipGold,
-                            unselectedIconColor = TextSecondary,
-                            unselectedTextColor = TextSecondary
-                        )
+                    FloatingStageTabDock(
+                        activeTab = activeTab,
+                        onSelect = { idx ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            activeTab = idx
+                        }
                     )
                 }
             }
-        }
-    ) { padding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 14.dp, vertical = 10.dp)
-        ) {
-            when (activeTab) {
-                0 -> BibleOperatorTab(state, onApplyJson)
-                1 -> SongsOperatorTab(state, onApplyJson)
-                2 -> ServiceOperatorTab(state, onApplyJson)
-                3 -> ThemesOperatorTab(state, onApplyJson)
-                4 -> MoreOperatorTab(state, hasExternalDisplay, onApplyJson)
+        ) { padding ->
+            AnimatedContent(
+                targetState = activeTab,
+                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                label = "stageTab"
+            ) { tab ->
+                when (tab) {
+                    0 -> BibleOperatorTab(state, onApplyJson)
+                    1 -> SongsOperatorTab(state, onApplyJson)
+                    2 -> ServiceOperatorTab(state, onApplyJson)
+                    3 -> ThemesOperatorTab(state, onApplyJson)
+                    else -> MoreOperatorTab(state, hasExternalDisplay, onApplyJson)
+                }
             }
         }
-    }
 
-    if (confirmExit) {
-        AlertDialog(
-            onDismissRequest = { confirmExit = false },
-            containerColor = SlateCard,
-            title = { Text("Stop Output and Return?", color = TextPrimary) },
-            text = { Text("Returning to Vesper Home will stop live projection and the LAN Receiver.", color = TextSecondary) },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        VesperNative.stopLanServer()
-                        onApplyJson(VesperNative.clearLive())
-                        confirmExit = false
-                        onBackHome()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = LiveRed)
-                ) { Text("Stop output and return") }
-            },
-            dismissButton = { TextButton(onClick = { confirmExit = false }) { Text("Stay", color = TextSecondary) } }
+        if (confirmExit) {
+            AlertDialog(
+                onDismissRequest = { confirmExit = false },
+                containerColor = Color(0xFF10151F),
+                title = { Text("Stop Output and Return?", color = TextPrimary, fontWeight = FontWeight.SemiBold) },
+                text = { Text("Returning to Vesper Home will stop live projection and the LAN Receiver.", color = TextSecondary) },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            VesperNative.stopLanServer()
+                            onApplyJson(VesperNative.clearLive())
+                            confirmExit = false
+                            onBackHome()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = LiveRed)
+                    ) { Text("Stop output and return") }
+                },
+                dismissButton = { TextButton(onClick = { confirmExit = false }) { Text("Stay", color = TextSecondary) } }
+            )
+        }
+    }
+}
+
+@Composable
+private fun StatusBadgePill(label: String, active: Boolean, activeColor: Color) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (active) activeColor.copy(alpha = 0.16f) else Color(0xB3151B26))
+            .border(1.dp, if (active) activeColor.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.12f), RoundedCornerShape(50))
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        VesperLivePulseDot(active = active, activeColor = activeColor, idleColor = TextTertiary, size = 6.dp)
+        Text(
+            label,
+            color = if (active) activeColor else TextSecondary,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.8.sp
         )
     }
+}
+
+@Composable
+private fun StageBouncyIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    tint: Color,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.88f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "stageIconScale"
+    )
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .scale(scale)
+            .clip(CircleShape)
+            .background(Color(0xCC161C27))
+            .border(1.dp, Color.White.copy(alpha = if (enabled) 0.14f else 0.05f), CircleShape)
+            .clickable(enabled = enabled, interactionSource = interaction, indication = null, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(19.dp))
     }
 }
 
@@ -185,32 +315,47 @@ private fun StagePreviewCanvas(state: VesperUiState) {
     val theme = stageThemeById(state.themeId)
     val slide = state.liveSlide
     val pageText = slide?.pages?.getOrNull(slide.currentPage).orEmpty()
+    val shape = RoundedCornerShape(18.dp)
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .aspectRatio(16f / 7.5f)
-            .clip(RoundedCornerShape(14.dp))
+            .aspectRatio(16f / 7.2f)
+            .clip(shape)
             .background(if (state.liveStatus == "BLACKOUT") Color.Black else theme.bg)
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(
+                    listOf(
+                        if (state.liveStatus == "LIVE") LiveRed.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.22f),
+                        Color.White.copy(alpha = 0.06f)
+                    )
+                ),
+                shape = shape
+            )
             .padding(14.dp)
     ) {
         // Status pill top-left
         Row(
-            modifier = Modifier.align(Alignment.TopStart),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .clip(RoundedCornerShape(50))
+                .background(Color.Black.copy(alpha = 0.42f))
+                .padding(horizontal = 8.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             val dotColor = when (state.liveStatus) {
                 "LIVE" -> LiveRed
                 "BLACKOUT" -> TextTertiary
-                "LOGO" -> WorshipGold
+                "LOGO" -> StageChampagne
                 else -> StandbyAmber
             }
-            Box(Modifier.size(7.dp).clip(CircleShape).background(dotColor))
+            VesperLivePulseDot(active = state.liveStatus == "LIVE", activeColor = dotColor, idleColor = dotColor, size = 6.dp)
             Spacer(Modifier.width(6.dp))
             Text(
                 state.liveStatus,
-                color = if (state.liveStatus == "BLACKOUT") TextSecondary else theme.text.copy(alpha = 0.7f),
-                fontSize = 10.sp,
+                color = Color(0xFFF8FAFC),
+                fontSize = 9.5.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 1.sp
             )
@@ -218,57 +363,181 @@ private fun StagePreviewCanvas(state: VesperUiState) {
         if (slide != null && state.liveStatus == "LIVE") {
             Text(
                 "${slide.currentPage + 1}/${slide.pages.size.coerceAtLeast(1)} • ${state.scalePercent}%",
-                color = theme.text.copy(alpha = 0.6f),
+                color = theme.text.copy(alpha = 0.65f),
                 fontFamily = FontFamily.Monospace,
                 fontSize = 10.sp,
                 modifier = Modifier.align(Alignment.TopEnd)
             )
         }
 
-        Column(
+        AnimatedContent(
+            targetState = Triple(state.liveStatus, slide?.title.orEmpty(), pageText),
+            transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(140)) },
             modifier = Modifier.align(Alignment.Center).padding(horizontal = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            when (state.liveStatus) {
-                "BLACKOUT" -> Text("Audience screen blacked out", color = TextTertiary, fontSize = 12.sp)
-                "LOGO" -> {
-                    VesperEmblem(modifier = Modifier.size(44.dp))
-                    Spacer(Modifier.height(8.dp))
-                    Text("VESPER", color = theme.accent, fontWeight = FontWeight.SemiBold, letterSpacing = 4.sp, fontSize = 16.sp)
-                    Spacer(Modifier.height(2.dp))
-                    Text("WORSHIP · REHEARSE · PRESENT", color = theme.text.copy(alpha = 0.75f), fontSize = 9.sp, letterSpacing = 1.5.sp)
+            label = "stageMonitor"
+        ) { (status, title, body) ->
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                when (status) {
+                    "BLACKOUT" -> Text("Audience screen blacked out", color = TextTertiary, fontSize = 12.sp)
+                    "LOGO" -> {
+                        VesperEmblem(modifier = Modifier.size(40.dp), cornerRadius = 11.dp)
+                        Spacer(Modifier.height(6.dp))
+                        Text("VESPER", color = theme.accent, fontWeight = FontWeight.SemiBold, letterSpacing = 4.sp, fontSize = 15.sp)
+                        Spacer(Modifier.height(2.dp))
+                        Text("WORSHIP · REHEARSE · PRESENT", color = theme.text.copy(alpha = 0.72f), fontSize = 8.5.sp, letterSpacing = 1.4.sp)
+                    }
+                    "LIVE" -> {
+                        Text(title, color = theme.accent, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            body,
+                            color = theme.text,
+                            fontFamily = FontFamily.Serif,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            textAlign = TextAlign.Center,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    else -> Text("Standby — Select a verse or song to go live", color = theme.text.copy(alpha = 0.55f), fontSize = 12.sp, textAlign = TextAlign.Center)
                 }
-                "LIVE" -> {
-                    Text(slide?.title.orEmpty(), color = theme.accent, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        pageText,
-                        color = theme.text,
-                        fontFamily = FontFamily.Serif,
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp,
-                        textAlign = TextAlign.Center,
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                else -> Text("Standby — Select a verse or song to go live", color = theme.text.copy(alpha = 0.55f), fontSize = 12.sp, textAlign = TextAlign.Center)
             }
         }
     }
 }
 
 @Composable
-private fun ModePill(label: String, selected: Boolean, activeBg: Color, activeFg: Color, modifier: Modifier, onClick: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = if (selected) activeBg else SlateElevated,
-        border = BorderStroke(1.dp, if (selected) activeFg.copy(alpha = 0.4f) else SubtleHairline),
-        modifier = modifier.height(36.dp).clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick)
+private fun StageModePill(
+    label: String,
+    selected: Boolean,
+    activeBg: Color,
+    activeFg: Color,
+    activeBorder: Color,
+    modifier: Modifier,
+    onClick: () -> Unit
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.94f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "modeScale"
+    )
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) activeBg else Color(0xCC161C27),
+        animationSpec = tween(180),
+        label = "modeBg"
+    )
+    val fgColor by animateColorAsState(
+        targetValue = if (selected) activeFg else Color(0xFF94A3B8),
+        animationSpec = tween(180),
+        label = "modeFg"
+    )
+    val shape = RoundedCornerShape(50)
+
+    Box(
+        modifier = modifier
+            .height(36.dp)
+            .scale(scale)
+            .clip(shape)
+            .background(bgColor)
+            .border(1.dp, if (selected) activeBorder else Color.White.copy(alpha = 0.12f), shape)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(label, color = if (selected) activeFg else TextSecondary, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+        Text(label, color = fgColor, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun FloatingStageTabDock(
+    activeTab: Int,
+    onSelect: (Int) -> Unit
+) {
+    val tabs = listOf(
+        Triple("Bible", Icons.Default.MenuBook, 0),
+        Triple("Songs", Icons.Default.MusicNote, 1),
+        Triple("Service", Icons.Default.FormatListNumbered, 2),
+        Triple("Themes", Icons.Default.Palette, 3),
+        Triple("Display", Icons.Default.Tv, 4)
+    )
+    val shape = RoundedCornerShape(28.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Brush.verticalGradient(listOf(Color(0xEB151A24), Color(0xF20B0F17))))
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.18f), Color.White.copy(alpha = 0.05f))),
+                shape = shape
+            )
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        tabs.forEach { (label, icon, idx) ->
+            val selected = activeTab == idx
+            val interaction = remember { MutableInteractionSource() }
+            val pressed by interaction.collectIsPressedAsState()
+            val scale by animateFloatAsState(
+                targetValue = if (pressed) 0.90f else 1f,
+                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+                label = "tabScale_$idx"
+            )
+            val tint by animateColorAsState(
+                targetValue = if (selected) StageChampagne else Color(0xFF94A3B8),
+                animationSpec = tween(180),
+                label = "tabTint_$idx"
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .scale(scale)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(if (selected) StageChampagne.copy(alpha = 0.14f) else Color.Transparent)
+                    .clickable(interactionSource = interaction, indication = null) { onSelect(idx) }
+                    .padding(vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(19.dp))
+                Spacer(Modifier.height(2.dp))
+                Text(label, color = tint, fontSize = 10.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium)
+            }
         }
+    }
+}
+
+@Composable
+private fun StagePrimaryPill(
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.94f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "primaryPillScale"
+    )
+    Box(
+        modifier = modifier
+            .scale(scale)
+            .clip(RoundedCornerShape(50))
+            .background(Brush.verticalGradient(listOf(Color(0xEB352817), StageChampagneFill)))
+            .border(1.dp, StageChampagne.copy(alpha = 0.65f), RoundedCornerShape(50))
+            .clickable(interactionSource = interaction, indication = null) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, color = StageChampagne, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -282,64 +551,64 @@ private fun BibleOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("Quick ref (John 3:16-18, Rom 8:28) or keyword...", fontSize = 13.sp) },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            placeholder = { Text("Quick ref (John 3:16-18, Rom 8:28) or keyword...", fontSize = 13.sp, color = TextTertiary) },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = StageChampagne) },
             singleLine = true,
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(16.dp),
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
             listOf("ALL", "KJV", "TAG", "TAB", "HIL").forEach { tr ->
-                FilterChip(selected = translation == tr, onClick = { translation = tr }, label = { Text(tr, fontSize = 11.sp) })
+                VesperPillChip(label = tr, selected = translation == tr, accent = StageChampagne) { translation = tr }
             }
         }
         state.preview?.let { pv ->
             Spacer(Modifier.height(8.dp))
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = WorshipGoldSurface,
-                border = BorderStroke(1.dp, WorshipGoldBorder),
+            GlassSurface(
+                shape = RoundedCornerShape(16.dp),
+                tint = StageChampagneFill,
+                accentBorder = StageChampagne,
+                borderAlpha = 0.45f,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
-                    Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("PRIVATE PREVIEW • ${pv.title}", color = WorshipGold, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        Text("PRIVATE PREVIEW • ${pv.title}", color = StageChampagne, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
                         Text(pv.pages.firstOrNull().orEmpty(), color = TextPrimary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     Spacer(Modifier.width(8.dp))
-                    Button(
-                        onClick = { onApply(VesperNative.publishPreview()) },
-                        colors = ButtonDefaults.buttonColors(containerColor = WorshipGold, contentColor = ObsidianCanvas),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                    ) { Text("Show Live", fontSize = 12.sp) }
+                    StagePrimaryPill("Show Live") { onApply(VesperNative.publishPreview()) }
                 }
             }
         }
         Spacer(Modifier.height(8.dp))
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 14.dp)) {
             items(results, key = { it.id }) { verse ->
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = SlateCard,
-                    border = BorderStroke(1.dp, SubtleHairline),
+                    shape = RoundedCornerShape(16.dp),
+                    color = StageSmokedCard,
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
                     modifier = Modifier.fillMaxWidth().clickable {
                         onApply(VesperNative.setPreview(verse.reference, verse.translation, verse.text, "SCRIPTURE"))
                     }
                 ) {
-                    Column(Modifier.padding(12.dp)) {
+                    Column(Modifier.padding(13.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("${verse.reference}  ·  ${verse.translation}", color = WorshipGold, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Text("${verse.reference}  ·  ${verse.translation}", color = StageChampagne, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 TextButton(onClick = { onApply(VesperNative.addServiceItem("SCRIPTURE", verse.reference, verse.translation, verse.text)) }) {
                                     Text("+ Service", fontSize = 11.sp, color = TextSecondary)
                                 }
                                 TextButton(onClick = { onApply(VesperNative.publishDirect(verse.reference, verse.translation, verse.text, "SCRIPTURE")) }) {
-                                    Text("Live", fontSize = 11.sp, color = WorshipGold, fontWeight = FontWeight.Bold)
+                                    Text("Live", fontSize = 11.sp, color = StageChampagne, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -361,60 +630,52 @@ private fun SongsOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("Songs (${state.hymns.size})", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (state.canUndoHymn) {
                     OutlinedButton(onClick = { onApply(VesperNative.undoRemoveHymn()) }) { Text("Undo", fontSize = 12.sp) }
                 }
-                Button(
-                    onClick = { showAdd = !showAdd },
-                    colors = ButtonDefaults.buttonColors(containerColor = WorshipGold, contentColor = ObsidianCanvas),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                ) { Text(if (showAdd) "Close" else "+ Add Song", fontSize = 12.sp) }
+                StagePrimaryPill(if (showAdd) "Close" else "+ Add Song") { showAdd = !showAdd }
             }
         }
         if (showAdd) {
             Spacer(Modifier.height(8.dp))
-            Surface(shape = RoundedCornerShape(14.dp), color = SlateCard, border = BorderStroke(1.dp, SubtleHairline)) {
+            GlassSurface(shape = RoundedCornerShape(16.dp), tint = StageSmokedCard, accentBorder = StageChampagne, borderAlpha = 0.25f) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Song Title") }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = author, onValueChange = { author = it }, label = { Text("Author / Rights") }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = body, onValueChange = { body = it }, label = { Text("Lyrics (blank line = new slide)") }, minLines = 3, modifier = Modifier.fillMaxWidth())
-                    Button(
-                        onClick = {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                        StagePrimaryPill("Save Song") {
                             if (title.isNotBlank() && body.isNotBlank()) {
                                 onApply(VesperNative.upsertHymn("", title.trim(), author.trim(), body.trim()))
                                 title = ""; author = ""; body = ""; showAdd = false
                             }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = WorshipGold, contentColor = ObsidianCanvas),
-                        modifier = Modifier.align(Alignment.End)
-                    ) { Text("Save Song") }
+                        }
+                    }
                 }
             }
         }
         Spacer(Modifier.height(8.dp))
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 14.dp)) {
             items(state.hymns, key = { it.id }) { hymn ->
-                Surface(shape = RoundedCornerShape(14.dp), color = SlateCard, border = BorderStroke(1.dp, SubtleHairline), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(12.dp)) {
+                Surface(shape = RoundedCornerShape(16.dp), color = StageSmokedCard, border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text(hymn.title, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Text(hymn.title, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
                                 Text(hymn.author.ifBlank { "Custom Library" }, color = TextSecondary, fontSize = 12.sp)
                             }
                             IconButton(onClick = { onApply(VesperNative.removeHymn(hymn.id)) }) {
                                 Icon(Icons.Default.DeleteOutline, contentDescription = "Remove", tint = TextTertiary)
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             TextButton(onClick = { onApply(VesperNative.addServiceItem("HYMN", hymn.title, hymn.author, hymn.body)) }) {
                                 Text("+ Service", fontSize = 12.sp, color = TextSecondary)
                             }
-                            Button(
-                                onClick = { onApply(VesperNative.publishDirect(hymn.title, hymn.author, hymn.body, "HYMN")) },
-                                colors = ButtonDefaults.buttonColors(containerColor = WorshipGold, contentColor = ObsidianCanvas),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp)
-                            ) { Text("Show Live", fontSize = 12.sp) }
+                            StagePrimaryPill("Show Live") {
+                                onApply(VesperNative.publishDirect(hymn.title, hymn.author, hymn.body, "HYMN"))
+                            }
                         }
                     }
                 }
@@ -428,27 +689,29 @@ private fun ServiceOperatorTab(state: VesperUiState, onApply: (String) -> Unit) 
     Column(Modifier.fillMaxSize()) {
         Text("Service Plan (${state.serviceOrder.size})", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
         Spacer(Modifier.height(8.dp))
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 14.dp)) {
             items(state.serviceOrder, key = { it.id }) { item ->
-                Surface(shape = RoundedCornerShape(14.dp), color = SlateCard, border = BorderStroke(1.dp, SubtleHairline), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(12.dp)) {
+                Surface(shape = RoundedCornerShape(16.dp), color = StageSmokedCard, border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text(item.title, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Text(item.title, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
                                 Text(item.subtitle, color = TextSecondary, fontSize = 12.sp)
                             }
                             Row {
-                                IconButton(onClick = { onApply(VesperNative.moveServiceItem(item.id, -1)) }) { Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Up") }
-                                IconButton(onClick = { onApply(VesperNative.moveServiceItem(item.id, 1)) }) { Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Down") }
+                                IconButton(onClick = { onApply(VesperNative.moveServiceItem(item.id, -1)) }) { Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Up", tint = TextSecondary) }
+                                IconButton(onClick = { onApply(VesperNative.moveServiceItem(item.id, 1)) }) { Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Down", tint = TextSecondary) }
                                 IconButton(onClick = { onApply(VesperNative.removeServiceItem(item.id)) }) { Icon(Icons.Default.DeleteOutline, contentDescription = "Remove", tint = TextTertiary) }
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { onApply(VesperNative.setPreview(item.title, item.subtitle, item.body, item.kind)) }) { Text("Preview", fontSize = 12.sp) }
-                            Button(
-                                onClick = { onApply(VesperNative.publishDirect(item.title, item.subtitle, item.body, item.kind)) },
-                                colors = ButtonDefaults.buttonColors(containerColor = WorshipGold, contentColor = ObsidianCanvas)
-                            ) { Text("Show Live", fontSize = 12.sp) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedButton(
+                                onClick = { onApply(VesperNative.setPreview(item.title, item.subtitle, item.body, item.kind)) },
+                                shape = RoundedCornerShape(50)
+                            ) { Text("Preview", fontSize = 12.sp, color = TextPrimary) }
+                            StagePrimaryPill("Show Live") {
+                                onApply(VesperNative.publishDirect(item.title, item.subtitle, item.body, item.kind))
+                            }
                         }
                     }
                 }
@@ -459,31 +722,37 @@ private fun ServiceOperatorTab(state: VesperUiState, onApply: (String) -> Unit) 
 
 @Composable
 private fun ThemesOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 14.dp)) {
         item {
-            Surface(shape = RoundedCornerShape(14.dp), color = SlateCard, border = BorderStroke(1.dp, SubtleHairline), modifier = Modifier.fillMaxWidth()) {
+            GlassSurface(shape = RoundedCornerShape(18.dp), tint = StageSmokedCard, accentBorder = StageChampagne, borderAlpha = 0.22f, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp)) {
                     Text("Scripture Scale: ${state.scalePercent}%", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    Slider(value = state.scalePercent.toFloat(), onValueChange = { onApply(VesperNative.setScalePercent(it.toInt())) }, valueRange = 70f..160f, steps = 8)
+                    Slider(
+                        value = state.scalePercent.toFloat(),
+                        onValueChange = { onApply(VesperNative.setScalePercent(it.toInt())) },
+                        valueRange = 70f..160f,
+                        steps = 8,
+                        colors = SliderDefaults.colors(thumbColor = StageChampagne, activeTrackColor = StageChampagne, inactiveTrackColor = SlatePressed)
+                    )
                 }
             }
         }
         items(StageThemes, key = { it.id }) { theme ->
             val selected = state.themeId == theme.id
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = theme.bg,
-                border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) WorshipGold else SubtleHairline),
-                modifier = Modifier.fillMaxWidth().height(72.dp).clip(RoundedCornerShape(14.dp)).clickable {
-                    onApply(VesperNative.setTheme(theme.id))
-                }
+            TactileGlassCard(
+                onClick = { onApply(VesperNative.setTheme(theme.id)) },
+                shape = RoundedCornerShape(16.dp),
+                tint = theme.bg,
+                accentBorder = if (selected) StageChampagne else Color.White,
+                borderAlpha = if (selected) 0.75f else 0.14f,
+                modifier = Modifier.fillMaxWidth().height(74.dp)
             ) {
                 Row(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                     Column {
                         Text(theme.name, color = theme.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                         Text("Sample projected verse style", color = theme.accent, fontFamily = FontFamily.Serif, fontSize = 12.sp)
                     }
-                    if (selected) Icon(Icons.Default.CheckCircle, contentDescription = "Selected", tint = WorshipGold)
+                    if (selected) Icon(Icons.Default.CheckCircle, contentDescription = "Selected", tint = StageChampagne)
                 }
             }
         }
@@ -492,18 +761,21 @@ private fun ThemesOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
 
 @Composable
 private fun MoreOperatorTab(state: VesperUiState, hasExternalDisplay: Boolean, onApply: (String) -> Unit) {
+    val clipboard = LocalClipboardManager.current
     val lanIp = remember { wifiOrHotspotLanIp() }
+    val lanUrl = "http://$lanIp:${state.lanPort}"
+    var copied by remember { mutableStateOf(false) }
     var noteTitle by remember(state.noteTitle) { mutableStateOf(state.noteTitle) }
     var noteBody by remember(state.noteBody) { mutableStateOf(state.noteBody) }
 
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
         item {
-            Surface(shape = RoundedCornerShape(14.dp), color = SlateCard, border = BorderStroke(1.dp, SubtleHairline), modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            GlassSurface(shape = RoundedCornerShape(18.dp), tint = StageSmokedCard, accentBorder = if (state.lanRunning) StageChampagne else Color.White, borderAlpha = if (state.lanRunning) 0.35f else 0.12f, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("LAN Browser Receiver", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                            Text("Direct view-only projection over local Wi-Fi", color = TextSecondary, fontSize = 12.sp)
+                            Text("Project to any TV, laptop, or tablet over local Wi-Fi", color = TextSecondary, fontSize = 12.sp)
                         }
                         Switch(checked = state.lanRunning, onCheckedChange = { enable ->
                             if (enable) VesperNative.startLanServer(state.lanPort) else VesperNative.stopLanServer()
@@ -511,28 +783,51 @@ private fun MoreOperatorTab(state: VesperUiState, hasExternalDisplay: Boolean, o
                         })
                     }
                     if (state.lanRunning) {
-                        Text("http://$lanIp:${state.lanPort}", color = WorshipGold, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            VesperQrCodeBox(content = lanUrl, size = 156.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xCC161C27))
+                                    .border(1.dp, StageChampagne.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        clipboard.setText(AnnotatedString(lanUrl))
+                                        copied = true
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(lanUrl, color = StageChampagne, fontFamily = FontFamily.Monospace, fontSize = 12.5.sp)
+                                Text(if (copied) "Copied" else "Copy", color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
                     }
                     Text(
-                        if (hasExternalDisplay) "External HDMI/Wireless Display: Connected" else "External Display: Not connected",
-                        color = TextSecondary,
+                        if (hasExternalDisplay) "External HDMI / Wireless Display: Connected" else "External Display: Not connected",
+                        color = if (hasExternalDisplay) StageChampagne else TextSecondary,
                         fontSize = 12.sp
                     )
                 }
             }
         }
         item {
-            Surface(shape = RoundedCornerShape(14.dp), color = SlateCard, border = BorderStroke(1.dp, SubtleHairline), modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            GlassSurface(shape = RoundedCornerShape(18.dp), tint = StageSmokedCard, accentBorder = Color.White, borderAlpha = 0.12f, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Private Sermon Notes", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                     Text("Never projected to HDMI or LAN Receiver.", color = TextSecondary, fontSize = 12.sp)
                     OutlinedTextField(value = noteTitle, onValueChange = { noteTitle = it }, label = { Text("Title") }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = noteBody, onValueChange = { noteBody = it }, label = { Text("Outline") }, minLines = 4, modifier = Modifier.fillMaxWidth())
-                    Button(
-                        onClick = { onApply(VesperNative.saveSermonNote(noteTitle, noteBody)) },
-                        colors = ButtonDefaults.buttonColors(containerColor = WorshipGold, contentColor = ObsidianCanvas),
-                        modifier = Modifier.align(Alignment.End)
-                    ) { Text("Save Notes") }
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                        StagePrimaryPill("Save Notes") {
+                            onApply(VesperNative.saveSermonNote(noteTitle, noteBody))
+                        }
+                    }
                 }
             }
         }
