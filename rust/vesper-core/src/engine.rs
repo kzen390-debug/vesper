@@ -331,6 +331,10 @@ impl VesperEngine {
         self.live.updated_at_ms = now_ms();
     }
 
+    pub fn custom_bg_path(&self) -> String {
+        self.live.custom_bg_path.clone()
+    }
+
     pub fn set_custom_bg_path(&mut self, path: String) {
         self.live.custom_bg_path = path.trim().to_string();
         self.live.updated_at_ms = now_ms();

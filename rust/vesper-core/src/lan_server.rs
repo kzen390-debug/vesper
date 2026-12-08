@@ -175,7 +175,7 @@ pub fn start_server(engine: Arc<Mutex<VesperEngine>>, port: u16) -> bool {
                     let n = stream.read(&mut buf).unwrap_or(0);
                     let req = String::from_utf8_lossy(&buf[..n]);
                     if req.starts_with("GET /api/bg") {
-                        let bg_path = engine.lock().map(|g| g.live.custom_bg_path.clone()).unwrap_or_default();
+                        let bg_path = engine.lock().map(|g| g.custom_bg_path()).unwrap_or_default();
                         if !bg_path.is_empty() {
                             if let Ok(bytes) = std::fs::read(&bg_path) {
                                 let mime = if bg_path.to_lowercase().ends_with(".png") { "image/png" } else { "image/jpeg" };
