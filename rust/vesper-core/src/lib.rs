@@ -1,6 +1,7 @@
 pub mod bible;
 pub mod choirsync;
 pub mod engine;
+pub mod ingest;
 pub mod jni_bridge;
 pub mod lan_server;
 pub mod updater;
