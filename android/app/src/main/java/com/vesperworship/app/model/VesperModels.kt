@@ -36,17 +36,28 @@ data class DiscoveredHostUi(
     val activeSong: String
 )
 
+data class ChoirMemberUi(
+    val id: String,
+    val name: String,
+    val assignedRole: String
+)
+
 data class ChoirSessionUi(
     val mode: String = "IDLE",
     val hostName: String = "Vesper Choir Host",
     val hostPort: Int = 18765,
+    val activeSongId: String = "cs-doxology",
+    val activeSongTitle: String = "Doxology (Old 100th SATB)",
+    val isPlaying: Boolean = false,
+    val startAtHostMs: Long = 0L,
+    val startPositionMs: Long = 0L,
     val calibrationOffsetMs: Int = 0,
-    val memberCount: Int = 1,
+    val members: List<ChoirMemberUi> = emptyList(),
     val discoveredHosts: List<DiscoveredHostUi> = emptyList()
 )
 
 data class VesperUiState(
-    val engineVersion: String = "2.0.0",
+    val engineVersion: String = "2.1.0",
     val preview: SlideUi? = null,
     val liveStatus: String = "STANDBY",
     val liveSlide: SlideUi? = null,
@@ -68,12 +79,7 @@ fun parseSlide(obj: JSONObject?): SlideUi? {
     if (obj == null) return null
     val pagesArr = obj.optJSONArray("pages") ?: JSONArray()
     val pages = (0 until pagesArr.length()).map { pagesArr.optString(it) }
-    return SlideUi(
-        title = obj.optString("title"),
-        subtitle = obj.optString("subtitle"),
-        pages = pages,
-        currentPage = obj.optInt("current_page", 0)
-    )
+    return SlideUi(obj.optString("title"), obj.optString("subtitle"), pages, obj.optInt("current_page", 0))
 }
 
 fun parseState(raw: String): VesperUiState {
@@ -90,9 +96,14 @@ fun parseState(raw: String): VesperUiState {
         val h = hostsArr.getJSONObject(i)
         DiscoveredHostUi(h.optString("name"), h.optString("host_ip"), h.optInt("port", 18765), h.optString("active_song"))
     }
+    val memArr = csSess?.optJSONArray("members") ?: JSONArray()
+    val members = (0 until memArr.length()).map { i ->
+        val m = memArr.getJSONObject(i)
+        ChoirMemberUi(m.optString("id"), m.optString("name"), m.optString("assigned_role", "Full Mix"))
+    }
 
     return VesperUiState(
-        engineVersion = root.optString("engine_version", "2.0.0"),
+        engineVersion = root.optString("engine_version", "2.1.0"),
         preview = parseSlide(root.optJSONObject("preview")),
         liveStatus = liveObj?.optString("status", "STANDBY") ?: "STANDBY",
         liveSlide = parseSlide(liveObj?.optJSONObject("slide")),
@@ -121,8 +132,13 @@ fun parseState(raw: String): VesperUiState {
             mode = csSess?.optString("mode", "IDLE") ?: "IDLE",
             hostName = csSess?.optString("host_name", "Vesper Choir Host") ?: "Vesper Choir Host",
             hostPort = csSess?.optInt("host_port", 18765) ?: 18765,
+            activeSongId = csSess?.optString("active_song_id", "cs-doxology") ?: "cs-doxology",
+            activeSongTitle = csSess?.optString("active_song_title", "Doxology (Old 100th SATB)") ?: "Doxology (Old 100th SATB)",
+            isPlaying = csSess?.optBoolean("is_playing", false) ?: false,
+            startAtHostMs = csSess?.optLong("start_at_host_ms", 0L) ?: 0L,
+            startPositionMs = csSess?.optLong("start_position_ms", 0L) ?: 0L,
             calibrationOffsetMs = csSess?.optInt("calibration_offset_ms", 0) ?: 0,
-            memberCount = csSess?.optInt("member_count", 1) ?: 1,
+            members = members,
             discoveredHosts = hosts
         ),
         canUndoHymn = root.optBoolean("can_undo_hymn", false),
@@ -140,7 +156,6 @@ fun parseVerses(raw: String): List<VerseUi> {
     }
 }
 
-/** Filters to Wi-Fi / hotspot / tethered LAN interfaces only, ignoring cellular (rmnet/ccmni) & VPN. */
 fun wifiOrHotspotLanIp(): String {
     return runCatching {
         val candidates = NetworkInterface.getNetworkInterfaces().toList()
@@ -153,13 +168,12 @@ fun wifiOrHotspotLanIp(): String {
         val preferred = candidates.sortedBy { iface ->
             val n = iface.name.lowercase()
             when {
-                n.startsWith("ap") || n.startsWith("swlan") -> 0 // hotspot preferred
+                n.startsWith("ap") || n.startsWith("swlan") -> 0
                 n.startsWith("wlan") -> 1
                 else -> 2
             }
         }
-        preferred
-            .flatMap { it.inetAddresses.toList() }
+        preferred.flatMap { it.inetAddresses.toList() }
             .firstOrNull { it is Inet4Address && !it.isLoopbackAddress && it.isSiteLocalAddress }
             ?.hostAddress ?: "Not on Wi-Fi/Hotspot"
     }.getOrDefault("Not on Wi-Fi/Hotspot")

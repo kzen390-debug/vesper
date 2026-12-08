@@ -28,6 +28,9 @@ object VesperNative {
     external fun removeChoirTrack(songId: String, trackId: String): String
     external fun removeChoirSong(songId: String): String
     external fun setChoirSessionMode(mode: String, hostName: String): String
+    external fun setHostActiveSong(songId: String, songTitle: String): String
+    external fun setHostPlayback(playing: Boolean, startAtMs: Long, posMs: Long): String
+    external fun assignMemberRole(memberId: String, role: String): String
     external fun scanChoirHosts(): String
     external fun setCalibrationOffset(offsetMs: Int): String
     external fun startLanServer(port: Int): Boolean

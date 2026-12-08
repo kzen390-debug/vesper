@@ -66,7 +66,7 @@ pub struct PersistedData {
     pub service_order: Vec<ServiceItem>,
     pub hymns: Vec<HymnItem>,
     pub sermon_note: SermonNote,
-    #[serde(default = "default_choir_songs")]
+    #[serde(default)]
     pub choir_songs: Vec<ChoirSong>,
 }
 
@@ -168,7 +168,7 @@ impl VesperEngine {
                 body: "Private operator notes — never projected to the audience display.".to_string(),
                 updated_at_ms: now_ms(),
             },
-            choir_songs: default_choir_songs(),
+            choir_songs: default_choir_songs(data_dir.as_deref()),
             choir_session: ChoirSyncSession::default(),
             state_sha256: String::new(),
             lan_running: false,
@@ -207,6 +207,11 @@ impl VesperEngine {
                 self.sermon_note = data.sermon_note;
                 if !data.choir_songs.is_empty() {
                     self.choir_songs = data.choir_songs;
+                    if let Some(dox) = self.choir_songs.iter_mut().find(|s| s.id == "cs-doxology") {
+                        if dox.tracks.is_empty() {
+                            dox.tracks = crate::choirsync::ensure_demo_tracks(self.data_dir.as_deref());
+                        }
+                    }
                 }
                 self.state_sha256 = computed;
             }
@@ -452,6 +457,8 @@ impl VesperEngine {
         self.choir_songs.retain(|s| s.id != song_id);
         self.save_to_disk();
     }
+
+    pub fn choir_songs_clone(&self) -> Vec<ChoirSong> { self.choir_songs.clone() }
 
     pub fn live_snapshot(&self) -> LiveSnapshot {
         self.live.clone()
