@@ -139,6 +139,11 @@ fn build_http_client(timeout_secs: u64) -> Result<reqwest::Client, IngestError> 
         .map_err(|e| IngestError::Network(format!("{:?}", e)))
 }
 
+fn has_valid_http_url(u: &str) -> bool {
+    let t = u.trim();
+    t.starts_with("https://") || t.starts_with("http://")
+}
+
 pub struct RustyYtdlResolver;
 
 #[async_trait]
@@ -175,19 +180,34 @@ impl Resolver for RustyYtdlResolver {
             return Err(IngestError::Live("Cannot import active YouTube livestreams".into()));
         }
 
-        // Prefer audio-only formats <= 160 kbps; fall back to any audio-only, then muxed.
-        let mut audio_only_under_160: Vec<_> = info
+        // Only accept formats with a direct http(s) stream URL (skip empty/undeciphered entries).
+        let valid_formats: Vec<_> = info
             .formats
             .iter()
-            .filter(|f| f.has_audio && !f.has_video && f.bitrate <= MAX_AUDIO_BITRATE_BPS)
+            .filter(|f| f.has_audio && has_valid_http_url(&f.url))
             .collect();
-        audio_only_under_160.sort_by_key(|f| std::cmp::Reverse(f.bitrate));
+        if valid_formats.is_empty() {
+            return Err(IngestError::ExtractorOutdated(
+                "rusty_ytdl returned no direct audio stream URL".into(),
+            ));
+        }
+
+        // Prefer audio-only formats <= 160 kbps (m4a preferred for Android MediaPlayer); fall back to any audio-only, then muxed.
+        let mut audio_only_under_160: Vec<_> = valid_formats
+            .iter()
+            .copied()
+            .filter(|f| !f.has_video && f.bitrate <= MAX_AUDIO_BITRATE_BPS)
+            .collect();
+        audio_only_under_160.sort_by_key(|f| {
+            let is_mp4 = f.mime_type.mime.to_string().to_lowercase().contains("mp4");
+            (is_mp4, f.bitrate)
+        });
 
         let chosen = audio_only_under_160
             .into_iter()
-            .next()
-            .or_else(|| info.formats.iter().filter(|f| f.has_audio && !f.has_video).max_by_key(|f| f.bitrate))
-            .or_else(|| info.formats.iter().filter(|f| f.has_audio).min_by_key(|f| f.bitrate))
+            .last()
+            .or_else(|| valid_formats.iter().copied().filter(|f| !f.has_video).max_by_key(|f| f.bitrate))
+            .or_else(|| valid_formats.iter().copied().min_by_key(|f| f.bitrate))
             .ok_or_else(|| IngestError::NoAudioStream("No audio formats returned".into()))?;
 
         let duration_ms = info
@@ -208,6 +228,232 @@ impl Resolver for RustyYtdlResolver {
     }
 }
 
+pub struct InnertubeResolver {
+    endpoint: String,
+}
+
+impl InnertubeResolver {
+    pub fn new() -> Self {
+        Self {
+            endpoint: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false".to_string(),
+        }
+    }
+
+    pub fn with_endpoint(endpoint: String) -> Self {
+        Self { endpoint }
+    }
+
+    async fn resolve_with_profile(
+        &self,
+        client: &reqwest::Client,
+        video_id: &str,
+        client_id: &str,
+        client_version: &str,
+        ua: &str,
+        client_ctx: serde_json::Value,
+    ) -> Result<Resolved, IngestError> {
+        let body = serde_json::json!({
+            "videoId": video_id,
+            "context": { "client": client_ctx },
+            "contentCheckOk": true,
+            "racyCheckOk": true
+        });
+        let resp = client
+            .post(&self.endpoint)
+            .header(CONTENT_TYPE, "application/json")
+            .header(USER_AGENT, ua)
+            .header("X-YouTube-Client-Name", client_id)
+            .header("X-YouTube-Client-Version", client_version)
+            .header("Origin", "https://www.youtube.com")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| IngestError::Network(format!("Innertube request failed: {}", e)))?;
+
+        if !resp.status().is_success() {
+            return Err(IngestError::ExtractorOutdated(format!(
+                "Innertube HTTP {}",
+                resp.status()
+            )));
+        }
+
+        let json: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| IngestError::Decode(format!("Invalid Innertube JSON: {}", e)))?;
+
+        let status = json
+            .pointer("/playabilityStatus/status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let reason = json
+            .pointer("/playabilityStatus/reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        if status != "OK" {
+            let lower = reason.to_lowercase();
+            return Err(if status == "LIVE_STREAM_OFFLINE" || lower.contains("live") {
+                IngestError::Live(if reason.is_empty() { "Live stream".into() } else { reason })
+            } else if lower.contains("age") {
+                IngestError::AgeRestricted(reason)
+            } else if status == "LOGIN_REQUIRED" {
+                IngestError::ExtractorOutdated(if reason.is_empty() {
+                    "YouTube requested sign-in".into()
+                } else {
+                    reason
+                })
+            } else {
+                IngestError::Unavailable(if reason.is_empty() {
+                    format!("Playability status: {}", status)
+                } else {
+                    reason
+                })
+            });
+        }
+
+        if json
+            .pointer("/videoDetails/isLiveContent")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+            && json
+                .pointer("/videoDetails/lengthSeconds")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(0)
+                == 0
+        {
+            return Err(IngestError::Live("Cannot import active YouTube livestreams".into()));
+        }
+
+        let title = json
+            .pointer("/videoDetails/title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("YouTube Audio")
+            .to_string();
+        let duration_ms = json
+            .pointer("/videoDetails/lengthSeconds")
+            .and_then(|v| v.as_str())
+            .and_then(|s| s.parse::<u64>().ok())
+            .map(|s| s * 1000)
+            .unwrap_or(0);
+
+        let adaptive = json
+            .pointer("/streamingData/adaptiveFormats")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let muxed = json
+            .pointer("/streamingData/formats")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+        let extract_fmt = |v: &serde_json::Value| -> Option<(String, String, u64, Option<u64>, bool)> {
+            let url = v.get("url").and_then(|u| u.as_str())?.trim().to_string();
+            if !has_valid_http_url(&url) {
+                return None;
+            }
+            let mime = v.get("mimeType").and_then(|m| m.as_str()).unwrap_or("").to_string();
+            let bitrate = v.get("bitrate").and_then(|b| b.as_u64()).unwrap_or(0);
+            let size = v
+                .get("contentLength")
+                .and_then(|c| c.as_str())
+                .and_then(|s| s.parse::<u64>().ok());
+            let is_audio_only = mime.to_lowercase().starts_with("audio/");
+            Some((url, mime, bitrate, size, is_audio_only))
+        };
+
+        let audio_formats: Vec<_> = adaptive
+            .iter()
+            .filter_map(extract_fmt)
+            .filter(|(_, _, _, _, is_audio)| *is_audio)
+            .collect();
+
+        let mut under_160: Vec<_> = audio_formats
+            .iter()
+            .cloned()
+            .filter(|(_, _, br, _, _)| *br <= MAX_AUDIO_BITRATE_BPS)
+            .collect();
+        under_160.sort_by_key(|(_, mime, br, _, _)| (mime.to_lowercase().contains("audio/mp4"), *br));
+
+        let chosen = under_160
+            .into_iter()
+            .last()
+            .or_else(|| audio_formats.into_iter().max_by_key(|(_, _, br, _, _)| *br))
+            .or_else(|| muxed.iter().filter_map(extract_fmt).min_by_key(|(_, _, br, _, _)| *br))
+            .ok_or_else(|| {
+                IngestError::ExtractorOutdated("Innertube returned no direct audio stream URL".into())
+            })?;
+
+        Ok(Resolved {
+            audio_url: chosen.0,
+            mime: chosen.1,
+            title,
+            duration_ms,
+            size: chosen.3,
+        })
+    }
+}
+
+#[async_trait]
+impl Resolver for InnertubeResolver {
+    async fn resolve(&self, url: &str) -> Result<Resolved, IngestError> {
+        let video_id = normalize_youtube_id(url)?;
+        let client = build_http_client(20)?;
+
+        let ios_ctx = serde_json::json!({
+            "clientName": "IOS",
+            "clientVersion": "20.10.4",
+            "deviceMake": "Apple",
+            "deviceModel": "iPhone16,2",
+            "osName": "iPhone",
+            "osVersion": "18.3.2.22D82",
+            "hl": "en",
+            "gl": "US"
+        });
+        match self
+            .resolve_with_profile(
+                &client,
+                &video_id,
+                "5",
+                "20.10.4",
+                "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+                ios_ctx,
+            )
+            .await
+        {
+            Ok(r) => return Ok(r),
+            Err(IngestError::Live(m)) => return Err(IngestError::Live(m)),
+            Err(IngestError::AgeRestricted(m)) => return Err(IngestError::AgeRestricted(m)),
+            Err(first_err) => {
+                let vr_ctx = serde_json::json!({
+                    "clientName": "ANDROID_VR",
+                    "clientVersion": "1.65.10",
+                    "deviceMake": "Oculus",
+                    "deviceModel": "Quest 3",
+                    "osName": "Android",
+                    "osVersion": "12L",
+                    "androidSdkVersion": 32,
+                    "hl": "en",
+                    "gl": "US"
+                });
+                self.resolve_with_profile(
+                    &client,
+                    &video_id,
+                    "28",
+                    "1.65.10",
+                    "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                    vr_ctx,
+                )
+                .await
+                .map_err(|_| first_err)
+            }
+        }
+    }
+}
+
 pub struct CobaltResolver {
     pub instance_url: String,
     client: reqwest::Client,
@@ -222,7 +468,7 @@ impl CobaltResolver {
 
 #[derive(Deserialize)]
 struct CobaltResp {
-    status: Option<String>,
+    _status: Option<String>,
     url: Option<String>,
     filename: Option<String>,
     error: Option<CobaltErr>,
@@ -293,25 +539,27 @@ impl Resolver for CobaltResolver {
 }
 
 pub struct CachedYouTubeResolver {
-    primary: Box<dyn Resolver>,
-    fallback: Box<dyn Resolver>,
+    resolvers: Vec<Box<dyn Resolver>>,
     cache: Mutex<HashMap<String, (Instant, Resolved)>>,
 }
 
 impl CachedYouTubeResolver {
     pub fn new(primary: Box<dyn Resolver>, fallback: Box<dyn Resolver>) -> Self {
         Self {
-            primary,
-            fallback,
+            resolvers: vec![primary, fallback],
             cache: Mutex::new(HashMap::new()),
         }
     }
 
     pub fn with_cobalt_instance(cobalt_url: String) -> Self {
-        Self::new(
-            Box::new(RustyYtdlResolver),
-            Box::new(CobaltResolver::new(cobalt_url)),
-        )
+        Self {
+            resolvers: vec![
+                Box::new(RustyYtdlResolver),
+                Box::new(InnertubeResolver::new()),
+                Box::new(CobaltResolver::new(cobalt_url)),
+            ],
+            cache: Mutex::new(HashMap::new()),
+        }
     }
 
     pub async fn resolve_cached(&self, url: &str) -> Result<Resolved, IngestError> {
@@ -323,12 +571,35 @@ impl CachedYouTubeResolver {
                 }
             }
         }
-        let resolved = match self.primary.resolve(&vid).await {
-            Ok(r) => r,
-            Err(primary_err) => match self.fallback.resolve(&vid).await {
-                Ok(r) => r,
-                Err(_) => return Err(primary_err),
-            },
+        let mut first_err: Option<IngestError> = None;
+        let mut resolved_opt: Option<Resolved> = None;
+        for resolver in &self.resolvers {
+            match resolver.resolve(&vid).await {
+                Ok(r) if has_valid_http_url(&r.audio_url) => {
+                    resolved_opt = Some(r);
+                    break;
+                }
+                Ok(_) => {
+                    if first_err.is_none() {
+                        first_err = Some(IngestError::ExtractorOutdated(
+                            "Resolver returned an empty stream URL".into(),
+                        ));
+                    }
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+        }
+        let resolved = match resolved_opt {
+            Some(r) => r,
+            None => {
+                return Err(first_err.unwrap_or_else(|| {
+                    IngestError::ExtractorOutdated("No YouTube resolver succeeded".into())
+                }))
+            }
         };
         if let Ok(mut guard) = self.cache.lock() {
             guard.insert(vid, (Instant::now(), resolved.clone()));
@@ -441,9 +712,16 @@ pub async fn ingest(
 
     let client = build_http_client(60)?;
 
+    if !has_valid_http_url(&resolved.audio_url) {
+        let _ = fs::remove_file(&part_path).await;
+        return Err(IngestError::ExtractorOutdated(
+            "Resolved audio URL was empty or malformed".into(),
+        ));
+    }
+
     let existing_len = fs::metadata(&part_path).await.map(|m| m.len()).unwrap_or(0);
     let mut req = client
-        .get(&resolved.audio_url)
+        .get(resolved.audio_url.trim())
         .header(USER_AGENT, VESPER_USER_AGENT);
     if existing_len > 0 {
         req = req.header(RANGE, format!("bytes={}-", existing_len));
@@ -453,7 +731,12 @@ pub async fn ingest(
         Ok(r) => r,
         Err(e) => {
             let _ = fs::remove_file(&part_path).await;
-            return Err(IngestError::Network(e.to_string()));
+            let detail = if e.is_builder() {
+                format!("{:?}", e)
+            } else {
+                e.to_string()
+            };
+            return Err(IngestError::Network(detail));
         }
     };
 
@@ -691,5 +974,30 @@ mod tests {
         assert_eq!(std::fs::read_dir(cache.join("incoming")).unwrap().count(), 0);
         assert_eq!(std::fs::read_dir(cache.join("tracks")).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[tokio::test]
+    async fn innertube_resolver_selects_m4a_under_160k() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let body = r#"{"playabilityStatus":{"status":"OK"},"videoDetails":{"title":"Psalm 23","lengthSeconds":"291","isLiveContent":false},"streamingData":{"adaptiveFormats":[{"mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","bitrate":130721,"contentLength":"4702732","url":"https://example.invalid/audio140.m4a"},{"mimeType":"audio/webm; codecs=\"opus\"","bitrate":165850,"url":"https://example.invalid/audio251.webm"},{"mimeType":"audio/mp4","bitrate":128000,"url":""}]}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        let r = InnertubeResolver::with_endpoint(format!("http://{}/youtubei/v1/player", addr));
+        let res = r.resolve("https://youtu.be/uAaMPxDO2Wc?si=-Z2ZxivPYmwzTxZA").await.unwrap();
+        assert_eq!(res.audio_url, "https://example.invalid/audio140.m4a");
+        assert_eq!(res.title, "Psalm 23");
+        assert_eq!(res.duration_ms, 291_000);
+        assert_eq!(res.size, Some(4_702_732));
     }
 }
