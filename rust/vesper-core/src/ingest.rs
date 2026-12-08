@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::fs::{self, OpenOptions};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 
 pub const VESPER_USER_AGENT: &str = "Vesper/2.2 (ChoirSync Audio Ingest; +https://github.com/kzen390-debug/vesper)";
@@ -129,6 +129,16 @@ fn is_valid_yt_id(id: &str) -> bool {
     id.len() == 11 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+fn build_http_client(timeout_secs: u64) -> Result<reqwest::Client, IngestError> {
+    reqwest::Client::builder()
+        .use_rustls_tls()
+        .tls_built_in_webpki_certs(true)
+        .timeout(Duration::from_secs(timeout_secs))
+        .user_agent(VESPER_USER_AGENT)
+        .build()
+        .map_err(|e| IngestError::Network(format!("{:?}", e)))
+}
+
 pub struct RustyYtdlResolver;
 
 #[async_trait]
@@ -154,6 +164,8 @@ impl Resolver for RustyYtdlResolver {
                 IngestError::Unavailable(msg)
             } else if lower.contains("cipher") || lower.contains("signature") || lower.contains("player") {
                 IngestError::ExtractorOutdated(msg)
+            } else if lower.contains("builder") {
+                IngestError::Network(format!("{} ({:?})", msg, e))
             } else {
                 IngestError::Network(msg)
             }
@@ -203,11 +215,7 @@ pub struct CobaltResolver {
 
 impl CobaltResolver {
     pub fn new(instance_url: String) -> Self {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(20))
-            .user_agent(VESPER_USER_AGENT)
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+        let client = build_http_client(20).unwrap_or_else(|_| reqwest::Client::new());
         Self { instance_url, client }
     }
 }
@@ -431,11 +439,7 @@ pub async fn ingest(
     let part_path: PathBuf = incoming_dir.join(unique_part_name());
     check_cancel(&cancel, &part_path).await?;
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(60))
-        .user_agent(VESPER_USER_AGENT)
-        .build()
-        .map_err(|e| IngestError::Network(e.to_string()))?;
+    let client = build_http_client(60)?;
 
     let existing_len = fs::metadata(&part_path).await.map(|m| m.len()).unwrap_or(0);
     let mut req = client
@@ -536,7 +540,7 @@ pub async fn ingest(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
     use tokio::net::TcpListener;
 
     #[test]
