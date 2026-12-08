@@ -35,6 +35,7 @@ import com.vesperworship.app.choirsync.RemoteSessionSnapshot
 import com.vesperworship.app.choirsync.VesperAudioManager
 import com.vesperworship.app.model.*
 import com.vesperworship.app.nativebridge.VesperNative
+import androidx.compose.ui.graphics.Color
 import com.vesperworship.app.ui.components.*
 import com.vesperworship.app.ui.theme.*
 import kotlinx.coroutines.Dispatchers

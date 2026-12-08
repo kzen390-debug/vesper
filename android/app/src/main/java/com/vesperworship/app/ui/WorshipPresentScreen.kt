@@ -176,6 +176,7 @@ fun WorshipPresentScreen(
             dismissButton = { TextButton(onClick = { confirmExit = false }) { Text("Stay", color = TextSecondary) } }
         )
     }
+    }
 }
 
 @Composable
