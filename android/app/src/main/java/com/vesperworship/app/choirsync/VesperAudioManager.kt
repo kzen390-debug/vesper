@@ -6,7 +6,6 @@ import android.media.MediaPlayer
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
-import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.sqrt
 import android.net.Uri
