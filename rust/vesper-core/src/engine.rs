@@ -485,6 +485,7 @@ impl VesperEngine {
                 bpm,
                 youtube_ref_url,
                 tracks: Vec::new(),
+                lyrics: String::new(),
             });
         }
         self.bump_manifest_rev();
