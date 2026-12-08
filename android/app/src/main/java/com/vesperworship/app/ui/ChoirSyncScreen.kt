@@ -722,12 +722,17 @@ fun ChoirSyncScreen(
                                         if (isSelectedSong) {
                                             Text("ACTIVE", color = ChoirCobalt, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                                         }
-                                        Icon(
-                                            if (isFocused) Icons.Default.FullscreenExit else Icons.Default.CenterFocusStrong,
-                                            contentDescription = if (isFocused) "Show All Songs" else "Focus Song",
-                                            tint = if (isFocused) StandbyAmber else TextTertiary,
-                                            modifier = Modifier.size(18.dp).clickable { focusedSongId = if (isFocused) null else song.id }
-                                        )
+                                        IconButton(
+                                            onClick = { focusedSongId = if (isFocused) null else song.id },
+                                            modifier = Modifier.size(34.dp)
+                                        ) {
+                                            Icon(
+                                                if (isFocused) Icons.Default.FullscreenExit else Icons.Default.CenterFocusStrong,
+                                                contentDescription = if (isFocused) "Show All Songs" else "Focus Song",
+                                                tint = if (isFocused) StandbyAmber else TextTertiary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
                                     }
                                 }
 
@@ -786,6 +791,47 @@ fun ChoirSyncScreen(
                                         TextButton(onClick = {
                                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(song.youtubeRefUrl))) }
                                         }) { Text("YouTube Ref", fontSize = 12.sp) }
+                                    }
+                                }
+
+                                // Host Focused Song Lyrics Reader (clean scrollable plain lyrics, no timestamps!)
+                                if (isFocused) {
+                                    val cleanHostLyrics = remember(song.lyrics) {
+                                        OnlineSongsClient.stripLrcTimestamps(song.lyrics).trim()
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = Color(0xCC090D14),
+                                        border = BorderStroke(1.dp, ChoirCobalt.copy(alpha = 0.28f)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                                Text("LYRICS", color = ChoirCobalt, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+                                                Text(
+                                                    if (cleanHostLyrics.isBlank()) "+ Add Lyrics" else "Edit",
+                                                    color = StageChampagne,
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.clickable { lyricsEditorSong = song }
+                                                )
+                                            }
+                                            if (cleanHostLyrics.isBlank()) {
+                                                Text(
+                                                    "No lyrics added yet. Tap 'Lyrics' to fetch or paste lyrics so both Host and Singers can read along.",
+                                                    color = TextTertiary,
+                                                    fontSize = 13.sp,
+                                                    lineHeight = 20.sp
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = cleanHostLyrics,
+                                                    color = TextPrimary,
+                                                    fontSize = 16.sp,
+                                                    lineHeight = 25.sp
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1269,37 +1315,11 @@ fun ChoirSyncScreen(
             } else {
                 val snap = remoteSession
                 val rawLyrics = snap?.activeSongLyrics.orEmpty()
-                val timedLines = remember(rawLyrics) { OnlineSongsClient.parseLrcLines(rawLyrics) }
-                val hasTimedLrc = timedLines.any { it.timeMs >= 0L }
+                val cleanLyrics = remember(rawLyrics) { OnlineSongsClient.stripLrcTimestamps(rawLyrics).trim() }
+                val lyricLines = remember(cleanLyrics) {
+                    if (cleanLyrics.isBlank()) emptyList() else cleanLyrics.lines()
+                }
                 val lyricsListState = rememberLazyListState()
-
-                // Compute live position for synced lyrics (even if this part is silent, track host clock!)
-                var liveLyricPosMs by remember { mutableLongStateOf(0L) }
-                LaunchedEffect(snap?.isPlaying, snap?.startAtHostMs, snap?.startPositionMs, listenerPlaying, partHasNoAudio) {
-                    while (snap?.isPlaying == true) {
-                        liveLyricPosMs = if (listenerPlaying && !partHasNoAudio && VesperAudioManager.isPlaying()) {
-                            VesperAudioManager.currentPositionMs().toLong()
-                        } else if ((snap.startAtHostMs) > 0L) {
-                            val hNow = clockSync?.estimateHostNowMs() ?: System.currentTimeMillis()
-                            (snap.startPositionMs + (hNow - snap.startAtHostMs)).coerceAtLeast(0L)
-                        } else {
-                            0L
-                        }
-                        delay(200)
-                    }
-                    if (snap?.isPlaying != true) liveLyricPosMs = 0L
-                }
-
-                val activeLyricIndex = remember(timedLines, liveLyricPosMs, hasTimedLrc) {
-                    if (!hasTimedLrc || timedLines.isEmpty()) -1
-                    else timedLines.indexOfLast { it.timeMs in 0L..liveLyricPosMs }
-                }
-
-                LaunchedEffect(activeLyricIndex) {
-                    if (activeLyricIndex >= 0) {
-                        lyricsListState.animateScrollToItem((activeLyricIndex - 1).coerceAtLeast(0))
-                    }
-                }
 
                 Column(
                     modifier = Modifier
@@ -1444,7 +1464,7 @@ fun ChoirSyncScreen(
                         borderAlpha = 0.12f,
                         modifier = Modifier.weight(1f).fillMaxWidth()
                     ) {
-                        if (timedLines.isEmpty()) {
+                        if (lyricLines.isEmpty()) {
                             Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Icon(Icons.Default.Lyrics, contentDescription = null, tint = TextTertiary, modifier = Modifier.size(34.dp))
@@ -1467,26 +1487,23 @@ fun ChoirSyncScreen(
                             LazyColumn(
                                 state = lyricsListState,
                                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 22.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.fillMaxSize()
                             ) {
-                                items(timedLines.size) { idx ->
-                                    val line = timedLines[idx]
-                                    val isActive = hasTimedLrc && idx == activeLyricIndex
-                                    val isPast = hasTimedLrc && activeLyricIndex >= 0 && idx < activeLyricIndex
-                                    Text(
-                                        text = line.text,
-                                        color = when {
-                                            isActive -> Color.White
-                                            isPast -> TextSecondary.copy(alpha = 0.6f)
-                                            else -> TextPrimary.copy(alpha = 0.88f)
-                                        },
-                                        fontSize = if (isActive) 22.sp else 18.sp,
-                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                                        lineHeight = if (isActive) 30.sp else 26.sp,
-                                        textAlign = TextAlign.Center,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
+                                items(lyricLines.size) { idx ->
+                                    val line = lyricLines[idx]
+                                    if (line.isBlank()) {
+                                        Spacer(Modifier.height(10.dp))
+                                    } else {
+                                        Text(
+                                            text = line,
+                                            color = TextPrimary,
+                                            fontSize = 19.sp,
+                                            lineHeight = 28.sp,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1769,7 +1786,7 @@ fun ChoirSyncScreen(
 
     // Phase 3: Host Lyrics Editor + Online LRCLIB Acquisition Dialog
     lyricsEditorSong?.let { song ->
-        var lyricsText by remember(song.id) { mutableStateOf(song.lyrics) }
+        var lyricsText by remember(song.id) { mutableStateOf(OnlineSongsClient.stripLrcTimestamps(song.lyrics).trim()) }
         var lineMode by remember { mutableStateOf(false) }
         var searchQuery by remember(song.id) { mutableStateOf(song.title) }
         var onlineResults by remember { mutableStateOf<List<OnlineSongResult>>(emptyList()) }
@@ -1782,7 +1799,7 @@ fun ChoirSyncScreen(
             title = {
                 Column {
                     Text("Lyrics • ${song.title}", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Edit, reorder, or fetch synced LRC lyrics", color = TextSecondary, fontSize = 12.sp)
+                    Text("Edit, reorder, or fetch clean lyrics", color = TextSecondary, fontSize = 12.sp)
                 }
             },
             text = {
@@ -1829,15 +1846,15 @@ fun ChoirSyncScreen(
                     if (onlineResults.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             onlineResults.take(4).forEach { res ->
-                                val hasSynced = res.syncedLyrics.isNotBlank()
+                                val cleanFetched = res.plainLyrics.ifBlank { OnlineSongsClient.stripLrcTimestamps(res.syncedLyrics) }.trim()
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
                                     color = SlateElevated,
                                     border = BorderStroke(1.dp, SubtleHairline),
                                     modifier = Modifier.fillMaxWidth().clickable {
-                                        lyricsText = if (hasSynced) res.syncedLyrics else res.plainLyrics
+                                        lyricsText = cleanFetched
                                         onlineResults = emptyList()
-                                        fetchMessage = if (hasSynced) "Loaded synced LRC lyrics from ${res.artist}" else "Loaded lyrics from ${res.artist}"
+                                        fetchMessage = "Loaded lyrics from ${res.artist.ifBlank { "Online Catalog" }}"
                                     }
                                 ) {
                                     Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -1845,15 +1862,7 @@ fun ChoirSyncScreen(
                                             Text(res.title, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             Text(res.artist.ifBlank { "Unknown Artist" }, color = TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
-                                        Surface(shape = RoundedCornerShape(6.dp), color = if (hasSynced) ChoirCobalt.copy(alpha = 0.2f) else SlateCard) {
-                                            Text(
-                                                if (hasSynced) "SYNCED LRC" else "PLAIN",
-                                                color = if (hasSynced) ChoirCobalt else TextTertiary,
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
-                                        }
+                                        Text("Load", color = ChoirCobalt, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                     }
                                 }
                             }
@@ -1862,7 +1871,7 @@ fun ChoirSyncScreen(
 
                     // Mode switcher: Full Text vs Line-by-Line Reorder
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = !lineMode, onClick = { lineMode = false }, label = { Text("Full Text / LRC", fontSize = 12.sp) })
+                        FilterChip(selected = !lineMode, onClick = { lineMode = false }, label = { Text("Full Text", fontSize = 12.sp) })
                         FilterChip(selected = lineMode, onClick = { lineMode = true }, label = { Text("Line-by-Line", fontSize = 12.sp) })
                     }
 
@@ -1870,7 +1879,7 @@ fun ChoirSyncScreen(
                         OutlinedTextField(
                             value = lyricsText,
                             onValueChange = { lyricsText = it },
-                            label = { Text("Lyrics (supports [mm:ss.xx] LRC timestamps)") },
+                            label = { Text("Lyrics") },
                             minLines = 8,
                             maxLines = 14,
                             modifier = Modifier.fillMaxWidth()
@@ -1937,7 +1946,7 @@ fun ChoirSyncScreen(
             },
             confirmButton = {
                 Button(onClick = {
-                    onApplyJson(VesperNative.setChoirSongLyrics(song.id, lyricsText.trim()))
+                    onApplyJson(VesperNative.setChoirSongLyrics(song.id, OnlineSongsClient.stripLrcTimestamps(lyricsText).trim()))
                     statusBanner = "Saved lyrics for ${song.title} & synced to singers"
                     lyricsEditorSong = null
                 }) { Text("Save Lyrics") }

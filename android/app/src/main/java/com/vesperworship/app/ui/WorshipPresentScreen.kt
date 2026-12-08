@@ -95,6 +95,7 @@ fun WorshipPresentScreen(
     var confirmExit by remember { mutableStateOf(false) }
     var autoPlayEnabled by remember { mutableStateOf(false) }
     var autoPlayIntervalSec by remember { mutableIntStateOf(8) }
+    var showCustomIntervalDialog by remember { mutableStateOf(false) }
     var autoPlayLoop by remember { mutableStateOf(false) }
     var manualStepNonce by remember { mutableIntStateOf(0) }
 
@@ -317,7 +318,8 @@ fun WorshipPresentScreen(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                listOf(5, 8, 12, 18, 25).forEach { sec ->
+                                val presets = listOf(5, 8, 12, 18, 25)
+                                presets.forEach { sec ->
                                     val sel = autoPlayIntervalSec == sec
                                     Surface(
                                         shape = RoundedCornerShape(7.dp),
@@ -334,6 +336,21 @@ fun WorshipPresentScreen(
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                                         )
                                     }
+                                }
+                                val isCustom = autoPlayIntervalSec !in presets
+                                Surface(
+                                    shape = RoundedCornerShape(7.dp),
+                                    color = if (isCustom) StageChampagneFill else Color.Transparent,
+                                    border = BorderStroke(1.dp, if (isCustom) StageChampagne.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.14f)),
+                                    modifier = Modifier.clickable { showCustomIntervalDialog = true }
+                                ) {
+                                    Text(
+                                        if (isCustom) "${autoPlayIntervalSec}s ✎" else "Custom",
+                                        color = if (isCustom) StageChampagne else TextSecondary,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                    )
                                 }
                             }
                             Surface(
@@ -390,7 +407,57 @@ fun WorshipPresentScreen(
             }
         }
 
-        if (confirmExit) {
+        if (showCustomIntervalDialog) {
+        var secText by remember { mutableStateOf(autoPlayIntervalSec.toString()) }
+        AlertDialog(
+            onDismissRequest = { showCustomIntervalDialog = false },
+            containerColor = SlateCard,
+            title = { Text("Custom Slide Interval", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Set how many seconds each slide stays on screen (1–300s).", color = TextSecondary, fontSize = 12.5.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                val cur = (secText.toIntOrNull() ?: autoPlayIntervalSec).coerceIn(1, 300)
+                                secText = (cur - 1).coerceAtLeast(1).toString()
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        ) { Text("-1s", fontSize = 12.sp) }
+                        OutlinedTextField(
+                            value = secText,
+                            onValueChange = { v -> secText = v.filter { it.isDigit() }.take(3) },
+                            label = { Text("Seconds") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                val cur = (secText.toIntOrNull() ?: autoPlayIntervalSec).coerceIn(1, 300)
+                                secText = (cur + 1).coerceAtMost(300).toString()
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        ) { Text("+1s", fontSize = 12.sp) }
+                    }
+                }
+            },
+            confirmButton = {
+                StagePrimaryPill("Apply") {
+                    val parsed = secText.toIntOrNull()?.coerceIn(1, 300)
+                    if (parsed != null) {
+                        autoPlayIntervalSec = parsed
+                        manualStepNonce++
+                    }
+                    showCustomIntervalDialog = false
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomIntervalDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (confirmExit) {
             AlertDialog(
                 onDismissRequest = { confirmExit = false },
                 containerColor = Color(0xFF10151F),
@@ -1565,7 +1632,8 @@ private fun SongsOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
                 it.body.contains(search, ignoreCase = true)
         }
     }
-    val localTitleSet = remember(state.hymns) { state.hymns.map { it.title.trim().lowercase() }.toSet() }
+    val localSongKeySet = remember(state.hymns) { state.hymns.map { "${it.title.trim().lowercase()}|${it.author.trim().lowercase()}" }.toSet() }
+    var savedOnlineIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     fun runOnlineSearch() {
         val q = onlineQuery.trim()
@@ -1797,7 +1865,8 @@ private fun SongsOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
                             val cleanLyrics = remember(song) {
                                 song.plainLyrics.ifBlank { OnlineSongsClient.stripLrcTimestamps(song.syncedLyrics) }.trim()
                             }
-                            val alreadySaved = localTitleSet.contains(song.title.trim().lowercase())
+                            val songKey = "${song.title.trim().lowercase()}|${song.artist.trim().lowercase()}"
+                            val alreadySaved = savedOnlineIds.contains(song.id) || localSongKeySet.contains(songKey)
                             Surface(shape = RoundedCornerShape(16.dp), color = StageSmokedCard, border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)), modifier = Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -1830,6 +1899,7 @@ private fun SongsOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
                                         if (!alreadySaved && cleanLyrics.isNotBlank()) {
                                             OutlinedButton(
                                                 onClick = {
+                                                    savedOnlineIds = savedOnlineIds + song.id
                                                     onApply(VesperNative.upsertHymn("", song.title.trim(), song.artist.trim(), cleanLyrics))
                                                 },
                                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
@@ -2392,7 +2462,7 @@ private fun ChoirSyncLibraryTab(state: VesperUiState, onApply: (String) -> Unit)
     }
 
     editingChoirSong?.let { song ->
-        var text by remember(song.id) { mutableStateOf(song.lyrics) }
+        var text by remember(song.id) { mutableStateOf(OnlineSongsClient.stripLrcTimestamps(song.lyrics).trim()) }
         AlertDialog(
             onDismissRequest = { editingChoirSong = null },
             containerColor = SlateCard,
@@ -2401,7 +2471,7 @@ private fun ChoirSyncLibraryTab(state: VesperUiState, onApply: (String) -> Unit)
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
-                    label = { Text("Lyrics (supports [mm:ss.xx] LRC)") },
+                    label = { Text("Lyrics") },
                     minLines = 8,
                     maxLines = 14,
                     modifier = Modifier.fillMaxWidth()
@@ -2409,7 +2479,7 @@ private fun ChoirSyncLibraryTab(state: VesperUiState, onApply: (String) -> Unit)
             },
             confirmButton = {
                 Button(onClick = {
-                    onApply(VesperNative.setChoirSongLyrics(song.id, text.trim()))
+                    onApply(VesperNative.setChoirSongLyrics(song.id, OnlineSongsClient.stripLrcTimestamps(text).trim()))
                     editingChoirSong = null
                 }) { Text("Save Lyrics") }
             },
