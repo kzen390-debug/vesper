@@ -10,11 +10,21 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.security.MessageDigest
 
-data class RemoteTrackMeta(val id: String, val role: String, val label: String)
+data class RemoteTrackMeta(
+    val id: String,
+    val role: String,
+    val label: String,
+    val sha256: String,
+    val durationMs: Long,
+    val sourceLabel: String
+)
 
 data class RemoteSessionSnapshot(
     val hostName: String,
+    val manifestRev: Long,
+    val freshTrackDistributed: Boolean,
     val activeSongId: String,
     val activeSongTitle: String,
     val isPlaying: Boolean,
@@ -57,6 +67,14 @@ object ChoirSyncListenerClient {
             }
         }
 
+    suspend fun reportStatus(hostIp: String, port: Int, memberId: String, state: String) = withContext(Dispatchers.IO) {
+        runCatching {
+            val qId = URLEncoder.encode(memberId, "UTF-8")
+            val qSt = URLEncoder.encode(state, "UTF-8")
+            httpGet("http://$hostIp:$port/api/member_status?id=$qId&state=$qSt")
+        }
+    }
+
     suspend fun pollSession(hostIp: String, port: Int, memberId: String, fallbackRole: String): Result<RemoteSessionSnapshot> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -74,10 +92,19 @@ object ChoirSyncListenerClient {
                 val tArr = j.optJSONArray("active_tracks") ?: JSONArray()
                 val tracks = (0 until tArr.length()).map { i ->
                     val t = tArr.getJSONObject(i)
-                    RemoteTrackMeta(t.optString("id"), t.optString("role"), t.optString("label"))
+                    RemoteTrackMeta(
+                        id = t.optString("id"),
+                        role = t.optString("role"),
+                        label = t.optString("label"),
+                        sha256 = t.optString("sha256"),
+                        durationMs = t.optLong("duration_ms", 0L),
+                        sourceLabel = t.optString("source_label", "Host Track")
+                    )
                 }
                 RemoteSessionSnapshot(
                     hostName = j.optString("host_name", "Vesper Host"),
+                    manifestRev = j.optLong("manifest_rev", 1L),
+                    freshTrackDistributed = j.optBoolean("fresh_track_distributed", false),
                     activeSongId = j.optString("active_song_id", ""),
                     activeSongTitle = j.optString("active_song_title", "No Song"),
                     isPlaying = j.optBoolean("is_playing", false),
@@ -89,26 +116,62 @@ object ChoirSyncListenerClient {
             }
         }
 
-    suspend fun downloadTrackFromHost(context: Context, hostIp: String, port: Int, trackId: String): Result<String> =
+    /** Content-addressed cache lookup + SHA-256 verification after LAN download. */
+    suspend fun ensureTrackCachedVerified(context: Context, hostIp: String, port: Int, track: RemoteTrackMeta): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val dir = File(context.cacheDir, "choirsync_lan").apply { mkdirs() }
-                val outFile = File(dir, "host_${trackId.replace(Regex("[^A-Za-z0-9._-]"), "_")}.audio")
-                if (outFile.exists() && outFile.length() > 100) {
-                    return@runCatching outFile.absolutePath
+                val tracksDir = File(context.filesDir, "tracks").apply { mkdirs() }
+                val cacheKey = if (track.sha256.isNotBlank()) track.sha256 else track.id
+                val finalFile = File(tracksDir, "${cacheKey.replace(Regex("[^A-Za-z0-9._-]"), "_")}.audio")
+                if (finalFile.exists() && finalFile.length() > 16) {
+                    if (track.sha256.isBlank() || sha256Hex(finalFile) == track.sha256) {
+                        return@runCatching finalFile.absolutePath
+                    }
+                    finalFile.delete()
                 }
-                val conn = (URL("http://$hostIp:$port/api/track/$trackId").openConnection() as HttpURLConnection).apply {
+
+                val partFile = File(tracksDir, "${cacheKey}.part")
+                val conn = (URL("http://$hostIp:$port/api/track/${track.id}").openConnection() as HttpURLConnection).apply {
                     connectTimeout = 8_000
-                    readTimeout = 20_000
+                    readTimeout = 25_000
+                    setRequestProperty("User-Agent", "Vesper-Singer/2.2")
                 }
-                if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode}")
+                if (conn.responseCode !in 200..299) {
+                    conn.disconnect()
+                    error("HTTP ${conn.responseCode}")
+                }
                 conn.inputStream.use { input ->
-                    FileOutputStream(outFile).use { output -> input.copyTo(output) }
+                    FileOutputStream(partFile).use { output -> input.copyTo(output) }
                 }
                 conn.disconnect()
-                outFile.absolutePath
+
+                if (track.sha256.isNotBlank()) {
+                    val actual = sha256Hex(partFile)
+                    if (!actual.equals(track.sha256, ignoreCase = true)) {
+                        partFile.delete()
+                        error("SHA-256 mismatch on downloaded track")
+                    }
+                }
+                if (!partFile.renameTo(finalFile)) {
+                    partFile.copyTo(finalFile, overwrite = true)
+                    partFile.delete()
+                }
+                finalFile.absolutePath
             }
         }
+
+    private fun sha256Hex(file: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
 
     private fun httpGet(url: String): String {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {

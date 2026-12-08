@@ -61,6 +61,8 @@ pub struct SermonNote {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistedData {
     pub scale_percent: u32,
+    #[serde(default = "default_rev")]
+    pub manifest_rev: u64,
     #[serde(default = "default_theme_id")]
     pub theme_id: String,
     pub service_order: Vec<ServiceItem>,
@@ -74,9 +76,12 @@ fn default_theme_id() -> String {
     "obsidian".to_string()
 }
 
+fn default_rev() -> u64 { 1 }
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiStateResponse {
     pub engine_version: String,
+    pub manifest_rev: u64,
     pub preview: Option<SlidePayload>,
     pub live: LiveSnapshot,
     pub service_order: Vec<ServiceItem>,
@@ -92,6 +97,7 @@ pub struct UiStateResponse {
 
 pub struct VesperEngine {
     data_dir: Option<PathBuf>,
+    pub manifest_rev: u64,
     verses: Vec<ScriptureVerse>,
     preview: Option<SlidePayload>,
     live: LiveSnapshot,
@@ -121,9 +127,9 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 impl VesperEngine {
     pub fn new(data_dir: Option<PathBuf>) -> Self {
-        let initial_choir_songs = default_choir_songs(data_dir.as_deref());
         let mut engine = Self {
             data_dir,
+            manifest_rev: 1,
             verses: builtin_verses(),
             preview: None,
             live: LiveSnapshot {
@@ -169,7 +175,7 @@ impl VesperEngine {
                 body: "Private operator notes — never projected to the audience display.".to_string(),
                 updated_at_ms: now_ms(),
             },
-            choir_songs: initial_choir_songs,
+            choir_songs: default_choir_songs(data_dir.as_deref()),
             choir_session: ChoirSyncSession::default(),
             state_sha256: String::new(),
             lan_running: false,
@@ -201,6 +207,7 @@ impl VesperEngine {
                 }
             }
             if let Ok(data) = serde_json::from_slice::<PersistedData>(&bytes) {
+                self.manifest_rev = data.manifest_rev.max(1);
                 self.live.scale_percent = data.scale_percent.clamp(70, 160);
                 self.live.theme_id = data.theme_id;
                 self.service_order = data.service_order;
@@ -222,6 +229,7 @@ impl VesperEngine {
     pub fn save_to_disk(&mut self) {
         let persisted = PersistedData {
             scale_percent: self.live.scale_percent,
+            manifest_rev: self.manifest_rev,
             theme_id: self.live.theme_id.clone(),
             service_order: self.service_order.clone(),
             hymns: self.hymns.clone(),
@@ -413,6 +421,10 @@ impl VesperEngine {
     }
 
     // ChoirSync Song & Vocal Part Management
+    pub fn data_dir_path(&self) -> Option<PathBuf> { self.data_dir.clone() }
+
+    pub fn bump_manifest_rev(&mut self) -> u64 { self.manifest_rev += 1; self.manifest_rev }
+
     pub fn upsert_choir_song(&mut self, id: String, title: String, key_signature: String, bpm: u32, youtube_ref_url: String) -> String {
         let clean_id = if id.trim().is_empty() { format!("cs-{}", now_ms()) } else { id };
         if let Some(existing) = self.choir_songs.iter_mut().find(|s| s.id == clean_id) {
@@ -430,11 +442,17 @@ impl VesperEngine {
                 tracks: Vec::new(),
             });
         }
+        self.bump_manifest_rev();
         self.save_to_disk();
         clean_id
     }
 
-    pub fn add_choir_track(&mut self, song_id: &str, role: String, label: String, local_path: String, source_url: String) {
+    pub fn add_choir_track_full(&mut self, song_id: &str, role: String, label: String, local_path: String, source_url: String, sha256: String, duration_ms: u64, source_label: String) {
+        let computed_sha = if sha256.is_empty() {
+            crate::choirsync::sha256_file_hex(std::path::Path::new(&local_path))
+        } else {
+            sha256
+        };
         if let Some(song) = self.choir_songs.iter_mut().find(|s| s.id == song_id) {
             song.tracks.push(ChoirTrack {
                 id: format!("trk-{}", now_ms()),
@@ -442,20 +460,30 @@ impl VesperEngine {
                 label,
                 local_path,
                 source_url,
+                sha256: computed_sha,
+                duration_ms,
+                source_label,
             });
+            self.bump_manifest_rev();
             self.save_to_disk();
         }
+    }
+
+    pub fn add_choir_track(&mut self, song_id: &str, role: String, label: String, local_path: String, source_url: String) {
+        self.add_choir_track_full(song_id, role, label, local_path, source_url, String::new(), 0, "Local File".to_string());
     }
 
     pub fn remove_choir_track(&mut self, song_id: &str, track_id: &str) {
         if let Some(song) = self.choir_songs.iter_mut().find(|s| s.id == song_id) {
             song.tracks.retain(|t| t.id != track_id);
+            self.bump_manifest_rev();
             self.save_to_disk();
         }
     }
 
     pub fn remove_choir_song(&mut self, song_id: &str) {
         self.choir_songs.retain(|s| s.id != song_id);
+        self.bump_manifest_rev();
         self.save_to_disk();
     }
 
@@ -468,6 +496,7 @@ impl VesperEngine {
     pub fn ui_state(&self) -> UiStateResponse {
         UiStateResponse {
             engine_version: env!("CARGO_PKG_VERSION").to_string(),
+            manifest_rev: self.manifest_rev,
             preview: self.preview.clone(),
             live: self.live.clone(),
             service_order: self.service_order.clone(),

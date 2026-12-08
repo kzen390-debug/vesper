@@ -1,4 +1,5 @@
-use crate::choirsync::{self, ChoirSong, ChoirSyncSession};
+use crate::choirsync::{self, ChoirSong, ChoirSyncSession, MemberReadiness};
+use crate::ingest::{self, CachedYouTubeResolver, IngestSource};
 use crate::engine::VesperEngine;
 use crate::lan_server;
 use crate::updater;
@@ -11,6 +12,33 @@ use std::sync::{Arc, Mutex, OnceLock};
 static ENGINE: OnceLock<Arc<Mutex<VesperEngine>>> = OnceLock::new();
 static CHOIR_SESSION: OnceLock<Arc<Mutex<ChoirSyncSession>>> = OnceLock::new();
 static CHOIR_SONGS_MIRROR: OnceLock<Arc<Mutex<Vec<ChoirSong>>>> = OnceLock::new();
+static TOKIO_RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+static YT_RESOLVER: OnceLock<Arc<CachedYouTubeResolver>> = OnceLock::new();
+
+#[derive(Default, Clone, serde::Serialize)]
+struct IngestJobStatus {
+    running: bool,
+    stage: String,
+    bytes_done: u64,
+    bytes_total: u64,
+    error: String,
+    completed_title: String,
+}
+static INGEST_STATUS: OnceLock<Arc<Mutex<IngestJobStatus>>> = OnceLock::new();
+static INGEST_CANCEL: OnceLock<Arc<std::sync::atomic::AtomicBool>> = OnceLock::new();
+
+fn get_rt() -> &'static tokio::runtime::Runtime {
+    TOKIO_RT.get_or_init(|| tokio::runtime::Runtime::new().expect("tokio runtime"))
+}
+fn get_resolver() -> Arc<CachedYouTubeResolver> {
+    YT_RESOLVER.get_or_init(|| Arc::new(CachedYouTubeResolver::with_cobalt_instance("https://api.cobalt.tools/".into()))).clone()
+}
+fn get_ingest_status() -> Arc<Mutex<IngestJobStatus>> {
+    INGEST_STATUS.get_or_init(|| Arc::new(Mutex::new(IngestJobStatus::default()))).clone()
+}
+fn get_ingest_cancel() -> Arc<std::sync::atomic::AtomicBool> {
+    INGEST_CANCEL.get_or_init(|| Arc::new(std::sync::atomic::AtomicBool::new(false))).clone()
+}
 
 fn get_engine() -> Arc<Mutex<VesperEngine>> {
     ENGINE.get_or_init(|| Arc::new(Mutex::new(VesperEngine::new(None)))).clone()
@@ -40,7 +68,9 @@ fn ret_str(env: &mut JNIEnv, val: &str) -> jstring {
 
 fn state_json(engine: &Arc<Mutex<VesperEngine>>) -> String {
     sync_songs_mirror(engine);
-    if let (Ok(mut eng), Ok(sess)) = (engine.lock(), get_choir_session().lock()) {
+    if let (Ok(mut eng), Ok(mut sess)) = (engine.lock(), get_choir_session().lock()) {
+        sess.manifest_rev = sess.manifest_rev.max(eng.manifest_rev);
+        eng.manifest_rev = sess.manifest_rev;
         eng.choir_session = sess.clone();
         serde_json::to_string(&eng.ui_state()).unwrap_or_else(|_| "{}".to_string())
     } else {
@@ -315,6 +345,8 @@ pub extern "system" fn Java_com_vesperworship_app_nativebridge_VesperNative_setH
         s.active_song_title = st;
         s.is_playing = false;
         s.start_position_ms = 0;
+        s.manifest_rev += 1;
+        for m in &mut s.members { m.readiness = MemberReadiness::Assigned; }
     }
     let json = state_json(&get_engine());
     ret_str(&mut env, &json)
@@ -341,6 +373,8 @@ pub extern "system" fn Java_com_vesperworship_app_nativebridge_VesperNative_assi
     if let Ok(mut s) = get_choir_session().lock() {
         if let Some(m) = s.members.iter_mut().find(|m| m.id == mid) {
             m.assigned_role = r;
+            m.readiness = MemberReadiness::Assigned;
+            s.manifest_rev += 1;
         }
     }
     let json = state_json(&get_engine());
@@ -390,4 +424,88 @@ pub extern "system" fn Java_com_vesperworship_app_nativebridge_VesperNative_isUp
 ) -> jboolean {
     let (c, l) = (jstr(&mut env, current), jstr(&mut env, latest));
     if updater::is_newer_version(&c, &l) { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_vesperworship_app_nativebridge_VesperNative_startYouTubeIngest(
+    mut env: JNIEnv, _c: JClass, song_id: JString, role: JString, yt_url: JString,
+) -> jboolean {
+    let (sid, r, url) = (jstr(&mut env, song_id), jstr(&mut env, role), jstr(&mut env, yt_url));
+    let eng = get_engine();
+    let cache_dir = eng.lock().ok().and_then(|g| g.data_dir_path()).unwrap_or_else(std::env::temp_dir);
+    let cancel = get_ingest_cancel();
+    cancel.store(false, std::sync::atomic::Ordering::SeqCst);
+    let status = get_ingest_status();
+    if let Ok(mut st) = status.lock() {
+        *st = IngestJobStatus { running: true, stage: "Resolving".into(), ..Default::default() };
+    }
+
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<ingest::IngestProgress>(16);
+    let status_prog = status.clone();
+    get_rt().spawn(async move {
+        while let Some(p) = rx.recv().await {
+            if let Ok(mut st) = status_prog.lock() {
+                st.stage = p.stage;
+                st.bytes_done = p.bytes_done;
+                st.bytes_total = p.bytes_total.unwrap_or(0);
+            }
+        }
+    });
+
+    let resolver = get_resolver();
+    let sess_arc = get_choir_session();
+    get_rt().spawn(async move {
+        let res = ingest::ingest(
+            IngestSource::YouTube(url.clone()),
+            &sid,
+            &r,
+            Some(tx),
+            cancel,
+            &cache_dir,
+            &resolver,
+        ).await;
+        match res {
+            Ok(tr) => {
+                if let Ok(mut g) = eng.lock() {
+                    g.add_choir_track_full(&sid, r, tr.title.clone(), tr.local_path, url, tr.sha256, tr.duration_ms, tr.source_label);
+                }
+                if let Ok(mut s) = sess_arc.lock() {
+                    s.manifest_rev += 1;
+                    s.fresh_track_distributed = !tr.reused_cached;
+                }
+                if let Ok(mut st) = status.lock() {
+                    st.running = false;
+                    st.stage = "Done".into();
+                    st.completed_title = tr.title;
+                }
+            }
+            Err(e) => {
+                if let Ok(mut st) = status.lock() {
+                    st.running = false;
+                    st.stage = "Error".into();
+                    st.error = e.to_string();
+                }
+            }
+        }
+    });
+    1
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_vesperworship_app_nativebridge_VesperNative_cancelIngest(
+    _env: JNIEnv, _c: JClass,
+) {
+    get_ingest_cancel().store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_vesperworship_app_nativebridge_VesperNative_getIngestStatusJson(
+    mut env: JNIEnv, _c: JClass,
+) -> jstring {
+    let json = get_ingest_status()
+        .lock()
+        .ok()
+        .and_then(|s| serde_json::to_string(&*s).ok())
+        .unwrap_or_else(|| "{}".into());
+    ret_str(&mut env, &json)
 }

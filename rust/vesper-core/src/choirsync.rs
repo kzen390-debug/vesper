@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::f32::consts::PI;
 use std::fs;
@@ -20,6 +21,16 @@ pub struct ChoirTrack {
     pub label: String,
     pub local_path: String,
     pub source_url: String,
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default = "default_source_label")]
+    pub source_label: String,
+}
+
+fn default_source_label() -> String {
+    "Local File".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,11 +52,27 @@ pub struct DiscoveredHost {
     pub last_seen_ms: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MemberReadiness {
+    Assigned,
+    Fetching,
+    Ready,
+    Playing,
+}
+
+impl Default for MemberReadiness {
+    fn default() -> Self {
+        MemberReadiness::Assigned
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChoirMember {
     pub id: String,
     pub name: String,
     pub assigned_role: String,
+    #[serde(default)]
+    pub readiness: MemberReadiness,
     pub last_seen_ms: u64,
 }
 
@@ -54,6 +81,8 @@ pub struct ChoirSyncSession {
     pub mode: String, // IDLE, HOST, LISTENER
     pub host_name: String,
     pub host_port: u16,
+    pub manifest_rev: u64,
+    pub fresh_track_distributed: bool,
     pub active_song_id: String,
     pub active_song_title: String,
     pub active_role: String,
@@ -71,6 +100,8 @@ impl Default for ChoirSyncSession {
             mode: "IDLE".to_string(),
             host_name: "Vesper Choir Host".to_string(),
             host_port: CHOIRSYNC_TCP_PORT,
+            manifest_rev: 1,
+            fresh_track_distributed: false,
             active_song_id: "cs-doxology".to_string(),
             active_song_title: "Doxology (Old 100th SATB)".to_string(),
             active_role: "Full Mix".to_string(),
@@ -91,7 +122,15 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Synthesizes a clean 16-bit PCM WAV file for an SATB vocal part so ChoirSync works out of the box.
+pub fn sha256_file_hex(path: &Path) -> String {
+    let Ok(bytes) = fs::read(path) else {
+        return String::new();
+    };
+    let mut h = Sha256::new();
+    h.update(&bytes);
+    h.finalize().iter().map(|b| format!("{:02x}", b)).collect()
+}
+
 fn write_wav_tones(path: &Path, freqs_per_beat: &[Vec<f32>], beat_secs: f32) -> std::io::Result<()> {
     let sample_rate: u32 = 22050;
     let samples_per_beat = (sample_rate as f32 * beat_secs) as usize;
@@ -111,7 +150,6 @@ fn write_wav_tones(path: &Path, freqs_per_beat: &[Vec<f32>], beat_secs: f32) -> 
             };
             let mut sum = 0.0f32;
             for &f in freqs {
-                // Warm choral/organ timbre (fundamental + gentle 2nd & 3rd harmonics)
                 sum += (2.0 * PI * f * t).sin() * 0.72
                     + (4.0 * PI * f * t).sin() * 0.20
                     + (6.0 * PI * f * t).sin() * 0.08;
@@ -128,8 +166,8 @@ fn write_wav_tones(path: &Path, freqs_per_beat: &[Vec<f32>], beat_secs: f32) -> 
     out.extend_from_slice(b"WAVE");
     out.extend_from_slice(b"fmt ");
     out.extend_from_slice(&16u32.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    out.extend_from_slice(&1u16.to_le_bytes()); // Mono
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
     out.extend_from_slice(&sample_rate.to_le_bytes());
     out.extend_from_slice(&(sample_rate * 2).to_le_bytes());
     out.extend_from_slice(&2u16.to_le_bytes());
@@ -146,10 +184,9 @@ pub fn ensure_demo_tracks(data_dir: Option<&Path>) -> Vec<ChoirTrack> {
     let Some(dir) = data_dir else {
         return Vec::new();
     };
-    let audio_dir = dir.join("choirsync_audio");
+    let audio_dir = dir.join("tracks");
     let _ = fs::create_dir_all(&audio_dir);
 
-    // Old 100th (Doxology) opening phrase in G major (8 beats)
     let soprano = vec![vec![392.0], vec![370.0], vec![329.6], vec![293.7], vec![392.0], vec![440.0], vec![493.9], vec![493.9]];
     let alto    = vec![vec![293.7], vec![293.7], vec![246.9], vec![246.9], vec![293.7], vec![293.7], vec![293.7], vec![293.7]];
     let tenor   = vec![vec![246.9], vec![220.0], vec![196.0], vec![196.0], vec![246.9], vec![220.0], vec![196.0], vec![196.0]];
@@ -170,12 +207,16 @@ pub fn ensure_demo_tracks(data_dir: Option<&Path>) -> Vec<ChoirTrack> {
         if !file_path.exists() {
             let _ = write_wav_tones(&file_path, &notes, 0.85);
         }
+        let sha = sha256_file_hex(&file_path);
         tracks.push(ChoirTrack {
             id: id.to_string(),
             role: role.to_string(),
             label: label.to_string(),
             local_path: file_path.to_string_lossy().to_string(),
             source_url: String::new(),
+            sha256: sha,
+            duration_ms: 6800,
+            source_label: "Built-in SATB".to_string(),
         });
     }
     tracks
@@ -257,7 +298,6 @@ pub fn start_host_services(
     let _ = tcp_listener.set_nonblocking(true);
     HOST_RUNNING.store(true, Ordering::SeqCst);
 
-    // 1. UDP discovery beacon thread (18764)
     if let Some(socket) = udp_sock {
         let sess_udp = session.clone();
         thread::spawn(move || {
@@ -282,7 +322,6 @@ pub fn start_host_services(
         });
     }
 
-    // 2. TCP Sync & Audio Streaming server thread (18765)
     let sess_tcp = session.clone();
     thread::spawn(move || {
         while HOST_RUNNING.load(Ordering::SeqCst) {
@@ -319,8 +358,10 @@ pub fn start_host_services(
                                     id: mid.clone(),
                                     name: mname,
                                     assigned_role: pref.clone(),
+                                    readiness: MemberReadiness::Assigned,
                                     last_seen_ms: now,
                                 });
+                                s.manifest_rev += 1;
                                 pref
                             }
                         } else {
@@ -331,6 +372,28 @@ pub fn start_host_services(
                             "assigned_role": assigned,
                             "host_now_ms": now_ms()
                         }).to_string();
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{}",
+                            body.len(), body
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                    } else if path_only == "/api/member_status" {
+                        let params = parse_query_params(first_line);
+                        let mid = params.get("id").cloned().unwrap_or_default();
+                        let st = params.get("state").cloned().unwrap_or_default();
+                        let readiness = match st.as_str() {
+                            "Fetching" => MemberReadiness::Fetching,
+                            "Ready" => MemberReadiness::Ready,
+                            "Playing" => MemberReadiness::Playing,
+                            _ => MemberReadiness::Assigned,
+                        };
+                        if let Ok(mut s) = sess_tcp.lock() {
+                            if let Some(m) = s.members.iter_mut().find(|m| m.id == mid) {
+                                m.readiness = readiness;
+                                m.last_seen_ms = now_ms();
+                            }
+                        }
+                        let body = "{\"ok\":true}";
                         let resp = format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{}",
                             body.len(), body
@@ -356,7 +419,6 @@ pub fn start_host_services(
                             let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found");
                         }
                     } else {
-                        // /api/session.json
                         let payload = {
                             let s = sess_tcp.lock().ok().map(|g| g.clone()).unwrap_or_default();
                             let active_tracks: Vec<serde_json::Value> = songs_ref
@@ -367,13 +429,18 @@ pub fn start_host_services(
                                     song.tracks.into_iter().map(|t| serde_json::json!({
                                         "id": t.id,
                                         "role": t.role,
-                                        "label": t.label
+                                        "label": t.label,
+                                        "sha256": t.sha256,
+                                        "duration_ms": t.duration_ms,
+                                        "source_label": t.source_label
                                     })).collect()
                                 })
                                 .unwrap_or_default();
                             serde_json::json!({
                                 "host_name": s.host_name,
                                 "host_now_ms": now_ms(),
+                                "manifest_rev": s.manifest_rev,
+                                "fresh_track_distributed": s.fresh_track_distributed,
                                 "active_song_id": s.active_song_id,
                                 "active_song_title": s.active_song_title,
                                 "is_playing": s.is_playing,

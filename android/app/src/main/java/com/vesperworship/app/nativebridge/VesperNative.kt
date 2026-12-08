@@ -33,6 +33,9 @@ object VesperNative {
     external fun assignMemberRole(memberId: String, role: String): String
     external fun scanChoirHosts(): String
     external fun setCalibrationOffset(offsetMs: Int): String
+    external fun startYouTubeIngest(songId: String, role: String, ytUrl: String): Boolean
+    external fun cancelIngest()
+    external fun getIngestStatusJson(): String
     external fun startLanServer(port: Int): Boolean
     external fun stopLanServer(): Boolean
     external fun isUpdateNewer(current: String, latest: String): Boolean
