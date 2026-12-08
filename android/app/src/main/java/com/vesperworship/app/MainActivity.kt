@@ -62,7 +62,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-enum class VesperRoute { HOME, CHOIRSYNC, WORSHIP_PRESENT }
+enum class VesperRoute { HOME, CHOIR_HOST, CHOIR_SINGER, WORSHIP_PRESENT }
 
 class MainActivity : ComponentActivity() {
     private var projector: VesperProjector? = null
@@ -214,7 +214,7 @@ private fun VesperAppShell(
                     downloadProgress = downloadProgress,
                     onOpenChoirSync = { mode ->
                         choirInitialMode = mode
-                        route = VesperRoute.CHOIRSYNC
+                        route = if (mode == "LISTENER") VesperRoute.CHOIR_SINGER else VesperRoute.CHOIR_HOST
                     },
                     onOpenWorshipPresent = { tab ->
                         worshipInitialTab = tab
@@ -248,11 +248,18 @@ private fun VesperAppShell(
                     }
                 )
 
-                VesperRoute.CHOIRSYNC -> ChoirSyncScreen(
+                VesperRoute.CHOIR_HOST -> ChoirSyncScreen(
                     state = uiState,
                     onApplyJson = ::applyJson,
                     onBackHome = { route = VesperRoute.HOME },
-                    initialMode = choirInitialMode
+                    initialMode = "HOST"
+                )
+
+                VesperRoute.CHOIR_SINGER -> ChoirSyncScreen(
+                    state = uiState,
+                    onApplyJson = ::applyJson,
+                    onBackHome = { route = VesperRoute.HOME },
+                    initialMode = "LISTENER"
                 )
 
                 VesperRoute.WORSHIP_PRESENT -> WorshipPresentScreen(

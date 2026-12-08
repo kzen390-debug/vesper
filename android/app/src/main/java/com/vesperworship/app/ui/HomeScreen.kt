@@ -203,10 +203,10 @@ fun VesperHomeScreen(
                     artwork = {
                         ChoirWaveformArt(
                             modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .padding(end = 6.dp, top = 16.dp)
-                                .width(155.dp)
-                                .height(64.dp)
+                                .align(Alignment.TopEnd)
+                                .padding(end = 4.dp, top = 4.dp)
+                                .width(116.dp)
+                                .height(46.dp)
                         )
                     },
                     actions = {

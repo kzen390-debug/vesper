@@ -1,13 +1,21 @@
 package com.vesperworship.app.choirsync
 
 import android.content.Context
+import android.net.wifi.WifiManager
+import android.os.SystemClock
+import com.vesperworship.app.model.DiscoveredHostUi
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
@@ -35,26 +43,164 @@ data class RemoteSessionSnapshot(
     val activeTracks: List<RemoteTrackMeta>
 )
 
-data class ClockSyncResult(val offsetMs: Long, val rttMs: Long)
+data class ClockSyncResult(
+    val offsetMs: Long,
+    val rttMs: Long,
+    val hostEpochAtSyncMs: Long,
+    val localElapsedAtSyncMs: Long
+) {
+    /** Monotonic host-time estimate immune to Android wall-clock jumps. */
+    fun estimateHostNowMs(): Long {
+        val elapsedSinceSync = (SystemClock.elapsedRealtime() - localElapsedAtSyncMs).coerceAtLeast(0L)
+        return hostEpochAtSyncMs + elapsedSinceSync
+    }
+}
 
 object ChoirSyncListenerClient {
+
+    /**
+     * 7-sample NTP minimum-RTT clock sync (first sample warms up TCP/Wi-Fi radio).
+     * Stores both wall offset and monotonic elapsedRealtime anchor.
+     */
     suspend fun measureClockOffset(hostIp: String, port: Int): Result<ClockSyncResult> = withContext(Dispatchers.IO) {
         runCatching {
+            // Warm-up probe to wake Wi-Fi radio / ARP cache
+            runCatching { httpGet("http://$hostIp:$port/api/time", connectMs = 2_500, readMs = 2_500) }
+
             var bestRtt = Long.MAX_VALUE
             var bestOffset = 0L
-            repeat(3) {
+            var bestHostEpoch = System.currentTimeMillis()
+            var bestElapsed = SystemClock.elapsedRealtime()
+
+            repeat(6) {
+                val e0 = SystemClock.elapsedRealtime()
                 val t0 = System.currentTimeMillis()
-                val body = httpGet("http://$hostIp:$port/api/time")
+                val body = httpGet("http://$hostIp:$port/api/time", connectMs = 2_500, readMs = 2_500)
+                val e1 = SystemClock.elapsedRealtime()
                 val t1 = System.currentTimeMillis()
-                val rtt = (t1 - t0).coerceAtLeast(1L)
+                val rtt = (e1 - e0).coerceAtLeast(1L)
                 val hostNow = JSONObject(body).optLong("host_now_ms", t1)
                 if (rtt < bestRtt) {
                     bestRtt = rtt
                     bestOffset = hostNow - (t0 + rtt / 2L)
+                    bestHostEpoch = hostNow + rtt / 2L
+                    bestElapsed = e1
                 }
             }
-            ClockSyncResult(bestOffset, bestRtt)
+            ClockSyncResult(
+                offsetMs = bestOffset,
+                rttMs = bestRtt,
+                hostEpochAtSyncMs = bestHostEpoch,
+                localElapsedAtSyncMs = bestElapsed
+            )
         }
+    }
+
+    /**
+     * Runs a block while holding WifiManager.MulticastLock so Android does not drop
+     * incoming UDP broadcast discovery packets from ChoirSync hosts.
+     */
+    suspend fun <T> withMulticastLock(context: Context, block: suspend () -> T): T {
+        val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        val lock = runCatching {
+            wifi?.createMulticastLock("vesper_choirsync_scan")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }.getOrNull()
+        return try {
+            block()
+        } finally {
+            runCatching { if (lock?.isHeld == true) lock.release() }
+        }
+    }
+
+    /**
+     * Fast parallel LAN & Hotspot HTTP host scanner.
+     * Works even on Android hotspots or church routers that block UDP broadcasts.
+     */
+    suspend fun scanLanSubnetForHosts(port: Int = 18765): List<DiscoveredHostUi> = withContext(Dispatchers.IO) {
+        val localIps = collectPrivateIpv4Addresses()
+        val candidateIps = linkedSetOf<String>()
+
+        // Always prioritize hotspot gateway IPs first (instant hit on Android / iOS hotspots)
+        for (localIp in localIps) {
+            val parts = localIp.split(".")
+            if (parts.size == 4) {
+                val prefix = "${parts[0]}.${parts[1]}.${parts[2]}"
+                candidateIps.add("$prefix.1")
+                candidateIps.add("$prefix.2")
+                candidateIps.add("$prefix.254")
+            }
+        }
+        // Common Android hotspot gateways
+        candidateIps.add("192.168.43.1")
+        candidateIps.add("192.168.137.1")
+        candidateIps.add("172.20.10.1")
+
+        // Add full /24 subnet for the primary Wi-Fi / hotspot interface
+        val primaryIp = localIps.firstOrNull()
+        if (primaryIp != null) {
+            val parts = primaryIp.split(".")
+            if (parts.size == 4) {
+                val prefix = "${parts[0]}.${parts[1]}.${parts[2]}"
+                for (hostNum in 1..254) {
+                    val ip = "$prefix.$hostNum"
+                    if (ip != primaryIp) candidateIps.add(ip)
+                }
+            }
+        }
+
+        val found = mutableListOf<DiscoveredHostUi>()
+        val batches = candidateIps.toList().chunked(48)
+        for (batch in batches) {
+            val hits = coroutineScope {
+                batch.map { ip ->
+                    async(Dispatchers.IO) { probeHost(ip, port) }
+                }.awaitAll().filterNotNull()
+            }
+            found.addAll(hits)
+            // If we already found a host on the prioritized gateway batch, return immediately
+            if (found.isNotEmpty() && batch.size <= 48 && candidateIps.indexOf(batch.first()) == 0) {
+                break
+            }
+        }
+        found.distinctBy { it.hostIp }
+    }
+
+    private fun probeHost(ip: String, port: Int): DiscoveredHostUi? {
+        return runCatching {
+            val body = httpGet("http://$ip:$port/api/session.json", connectMs = 360, readMs = 450)
+            val j = JSONObject(body)
+            val name = j.optString("host_name", "").ifBlank { "Vesper Choir Host" }
+            val song = j.optString("active_song_title", "").ifBlank { "ChoirSync Session" }
+            DiscoveredHostUi(name = name, hostIp = ip, port = port, activeSong = song)
+        }.getOrNull()
+    }
+
+    private fun collectPrivateIpv4Addresses(): List<String> {
+        val result = mutableListOf<String>()
+        runCatching {
+            val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+            for (ni in interfaces) {
+                if (!ni.isUp || ni.isLoopback) continue
+                val name = ni.name.lowercase()
+                if (name.startsWith("rmnet") || name.startsWith("ccmni") || name.startsWith("tun")) continue
+                for (addr in ni.inetAddresses.toList()) {
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        val ip = addr.hostAddress ?: continue
+                        if (ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172.")) {
+                            if (name.startsWith("wlan") || name.startsWith("ap") || name.startsWith("swlan")) {
+                                result.add(0, ip)
+                            } else {
+                                result.add(ip)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return result.distinct()
     }
 
     suspend fun joinHost(hostIp: String, port: Int, memberId: String, name: String, preferredRole: String): Result<String> =
@@ -72,14 +218,14 @@ object ChoirSyncListenerClient {
         runCatching {
             val qId = URLEncoder.encode(memberId, "UTF-8")
             val qSt = URLEncoder.encode(state, "UTF-8")
-            httpGet("http://$hostIp:$port/api/member_status?id=$qId&state=$qSt")
+            httpGet("http://$hostIp:$port/api/member_status?id=$qId&state=$qSt", connectMs = 3_000, readMs = 3_000)
         }
     }
 
     suspend fun pollSession(hostIp: String, port: Int, memberId: String, fallbackRole: String): Result<RemoteSessionSnapshot> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val body = httpGet("http://$hostIp:$port/api/session.json")
+                val body = httpGet("http://$hostIp:$port/api/session.json", connectMs = 3_500, readMs = 4_000)
                 val j = JSONObject(body)
                 val members = j.optJSONArray("members") ?: JSONArray()
                 var assigned = fallbackRole
@@ -175,11 +321,11 @@ object ChoirSyncListenerClient {
         return md.digest().joinToString("") { "%02x".format(it) }
     }
 
-    private fun httpGet(url: String): String {
+    private fun httpGet(url: String, connectMs: Int = 5_000, readMs: Int = 6_000): String {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
-            connectTimeout = 5_000
-            readTimeout = 6_000
+            connectTimeout = connectMs
+            readTimeout = readMs
         }
         if (conn.responseCode !in 200..299) {
             conn.disconnect()

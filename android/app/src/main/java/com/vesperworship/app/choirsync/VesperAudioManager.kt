@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -14,9 +15,12 @@ import java.net.URL
 
 object VesperAudioManager {
     private var player: MediaPlayer? = null
+    private var prewarmedPlayer: MediaPlayer? = null
+    private var prewarmedPath: String? = null
     private var currentPath: String? = null
     private var volume: Float = 1.0f
     private var muted: Boolean = false
+    private var currentSpeed: Float = 1.0f
 
     fun isYouTubeUrl(url: String): Boolean {
         val lower = url.trim().lowercase()
@@ -52,7 +56,7 @@ object VesperAudioManager {
                 instanceFollowRedirects = true
                 connectTimeout = 15_000
                 readTimeout = 30_000
-                setRequestProperty("User-Agent", "Vesper-ChoirSync/2.0")
+                setRequestProperty("User-Agent", "Vesper-ChoirSync/2.2")
             }
             val code = conn.responseCode
             if (code !in 200..299) error("Server returned HTTP $code")
@@ -79,9 +83,13 @@ object VesperAudioManager {
         }
     }
 
-    fun playTrack(localPath: String, startPosMs: Int = 0, onCompletion: () -> Unit): Boolean {
+    /**
+     * Prepare a MediaPlayer ahead of a scheduled sync timestamp so startPrewarmed()
+     * fires with <10ms latency instead of blocking on MediaPlayer.prepare().
+     */
+    fun prewarmTrack(localPath: String, startPosMs: Int = 0, onCompletion: () -> Unit): Boolean {
         return runCatching {
-            stop()
+            releasePrewarmed()
             val eff = if (muted) 0f else volume
             val mp = MediaPlayer().apply {
                 setAudioAttributes(
@@ -95,26 +103,66 @@ object VesperAudioManager {
                 prepare()
                 setVolume(eff, eff)
                 if (startPosMs > 0 && startPosMs < duration) {
-                    seekTo(startPosMs)
+                    seekAccurate(this, startPosMs)
                 }
-                start()
             }
-            player = mp
-            currentPath = localPath
+            prewarmedPlayer = mp
+            prewarmedPath = localPath
             true
         }.getOrDefault(false)
     }
+
+    fun startPrewarmed(): Boolean {
+        val ready = prewarmedPlayer ?: return false
+        val path = prewarmedPath
+        return runCatching {
+            runCatching {
+                player?.stop()
+                player?.release()
+            }
+            prewarmedPlayer = null
+            prewarmedPath = null
+            currentSpeed = 1.0f
+            ready.start()
+            player = ready
+            currentPath = path
+            true
+        }.getOrDefault(false)
+    }
+
+    fun playTrack(localPath: String, startPosMs: Int = 0, onCompletion: () -> Unit): Boolean {
+        if (!prewarmTrack(localPath, startPosMs, onCompletion)) return false
+        return startPrewarmed()
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.94f, 1.06f)
+        if (kotlin.math.abs(clamped - currentSpeed) < 0.004f) return
+        val mp = player ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            runCatching {
+                if (mp.isPlaying) {
+                    mp.playbackParams = mp.playbackParams.setSpeed(clamped)
+                    currentSpeed = clamped
+                }
+            }
+        }
+    }
+
+    fun resetPlaybackSpeed() = setPlaybackSpeed(1.0f)
 
     fun setVolume(vol: Float) {
         volume = vol.coerceIn(0f, 1f)
         val eff = if (muted) 0f else volume
         runCatching { player?.setVolume(eff, eff) }
+        runCatching { prewarmedPlayer?.setVolume(eff, eff) }
     }
 
     fun setMuted(isMuted: Boolean) {
         muted = isMuted
         val eff = if (muted) 0f else volume
         runCatching { player?.setVolume(eff, eff) }
+        runCatching { prewarmedPlayer?.setVolume(eff, eff) }
     }
 
     fun getVolume(): Float = volume
@@ -126,7 +174,7 @@ object VesperAudioManager {
         val dur = runCatching { mp.duration }.getOrDefault(0).coerceAtLeast(0)
         val cur = runCatching { mp.currentPosition }.getOrDefault(0)
         val target = (cur + deltaMs).coerceIn(0, dur)
-        runCatching { mp.seekTo(target) }
+        runCatching { seekAccurate(mp, target) }
         return target
     }
 
@@ -142,18 +190,39 @@ object VesperAudioManager {
     }
 
     fun stop() {
+        releasePrewarmed()
         runCatching {
             player?.stop()
             player?.release()
         }
         player = null
         currentPath = null
+        currentSpeed = 1.0f
+    }
+
+    private fun releasePrewarmed() {
+        runCatching {
+            prewarmedPlayer?.release()
+        }
+        prewarmedPlayer = null
+        prewarmedPath = null
     }
 
     fun currentPositionMs(): Int = runCatching { player?.currentPosition ?: 0 }.getOrDefault(0)
     fun durationMs(): Int = runCatching { player?.duration ?: 0 }.getOrDefault(0)
-    fun seekTo(ms: Int) { runCatching { player?.seekTo(ms) } }
+    fun seekTo(ms: Int) {
+        val mp = player ?: return
+        runCatching { seekAccurate(mp, ms.coerceAtLeast(0)) }
+    }
     fun isPlaying(): Boolean = runCatching { player?.isPlaying == true }.getOrDefault(false)
+
+    private fun seekAccurate(mp: MediaPlayer, targetMs: Int) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            mp.seekTo(targetMs.toLong(), MediaPlayer.SEEK_CLOSEST)
+        } else {
+            mp.seekTo(targetMs)
+        }
+    }
 
     private fun resolveDisplayName(context: Context, uri: Uri): String? {
         context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
