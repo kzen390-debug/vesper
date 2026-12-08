@@ -400,7 +400,7 @@ fn strip_leading_verse_number(line: &str) -> &str {
         } else if let Some(after_sp) = rest.strip_prefix(' ') {
             let trimmed = after_sp.trim_start();
             if let Some(first_ch) = trimmed.chars().next() {
-                if first_ch.is_alphabetic() || first_ch == ''' || first_ch == '"' {
+                if first_ch.is_alphabetic() || first_ch == '\'' || first_ch == '"' {
                     return trimmed;
                 }
             }
