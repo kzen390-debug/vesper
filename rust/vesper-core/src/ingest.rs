@@ -540,6 +540,7 @@ pub async fn ingest(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncReadExt as _;
 
     use tokio::net::TcpListener;
 
