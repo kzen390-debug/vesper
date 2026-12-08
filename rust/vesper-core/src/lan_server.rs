@@ -8,7 +8,7 @@ use std::time::Duration;
 
 static SERVER_RUNNING: AtomicBool = AtomicBool::new(false);
 
-const RECEIVER_HTML: &str = r#"<!doctype html>
+const RECEIVER_HTML: &str = r##"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8"/>
@@ -163,7 +163,7 @@ setInterval(poll, 300);
 poll();
 </script>
 </body>
-</html>"#;
+</html>"##;
 
 pub fn start_server(engine: Arc<Mutex<VesperEngine>>, port: u16) -> bool {
     if SERVER_RUNNING.load(Ordering::SeqCst) { return true; }
