@@ -151,35 +151,19 @@ fun VesperHomeScreen(
     when (activeModal) {
         "about" -> InfoDialog(
             title = "About Vesper",
-            body = "Vesper is a fast, offline-first worship projection and choir rehearsal suite powered by a shared Rust core.
-
-• ChoirSync: Multi-part vocal rehearsal (Soprano, Alto, Tenor, Bass) and local Wi-Fi/hotspot session discovery.
-• Worship Present: Offline Scripture (KJV, TAG, TAB, HIL), custom songs, service orders, HDMI presentation, and LAN Receiver.
-
-Rights: KJV/TAG/TAB Public Domain. Hiligaynon Biblica® Libre Ang Pulong Sang Dios (CC BY-SA 4.0)."
+            body = "Vesper is a fast, offline-first worship projection and choir rehearsal suite powered by a shared Rust core.\n\n• ChoirSync: Multi-part vocal rehearsal (Soprano, Alto, Tenor, Bass) and local Wi-Fi/hotspot session discovery.\n• Worship Present: Offline Scripture (KJV, TAG, TAB, HIL), custom songs, service orders, HDMI presentation, and LAN Receiver.\n\nRights: KJV/TAG/TAB Public Domain. Hiligaynon Biblica® Libre Ang Pulong Sang Dios (CC BY-SA 4.0)."
         ) { activeModal = null }
         "help" -> InfoDialog(
             title = "Quick Guide",
-            body = "1. ChoirSync: Create a song, add audio tracks for Soprano, Alto, Tenor, Bass, or Full Mix from local files or direct audio URLs, and attach a YouTube reference link if desired. Start Host mode on Wi-Fi or Hotspot for nearby choir devices to discover.
-
-2. Worship Present: Tap any verse to load it privately into Preview, then tap Show Live to publish to HDMI or the LAN Receiver. Use Black or Logo anytime without losing your live slide."
+            body = "1. ChoirSync: Create a song, add audio tracks for Soprano, Alto, Tenor, Bass, or Full Mix from local files or direct audio URLs, and attach a YouTube reference link if desired. Start Host mode on Wi-Fi or Hotspot for nearby choir devices to discover.\n\n2. Worship Present: Tap any verse to load it privately into Preview, then tap Show Live to publish to HDMI or the LAN Receiver. Use Black or Logo anytime without losing your live slide."
         ) { activeModal = null }
         "announcements" -> InfoDialog(
             title = "Announcements",
-            body = "Vesper v${BuildConfig.VERSION_NAME} is active.
-
-• Production dark obsidian UI with zero clutter.
-• ChoirSync multi-part vocal rehearsal + UDP LAN discovery.
-• Worship Present 16:9 live monitor + 5 sanctuary themes."
+            body = "Vesper v${BuildConfig.VERSION_NAME} is active.\n\n• Production dark obsidian UI with zero clutter.\n• ChoirSync multi-part vocal rehearsal + UDP LAN discovery.\n• Worship Present 16:9 live monitor + 5 sanctuary themes."
         ) { activeModal = null }
         "settings" -> InfoDialog(
             title = "Settings & Diagnostics",
-            body = "App Version: v${BuildConfig.VERSION_NAME}
-Rust Core: ${state.engineVersion}
-State Integrity (SHA-256): ${state.stateSha256.take(20).ifBlank { "clean" }}...
-LAN Receiver Port: ${state.lanPort}
-ChoirSync UDP Discovery: 18764
-ChoirSync Host Port: ${state.choirSession.hostPort}"
+            body = "App Version: v${BuildConfig.VERSION_NAME}\nRust Core: ${state.engineVersion}\nState Integrity (SHA-256): ${state.stateSha256.take(20).ifBlank { "clean" }}...\nLAN Receiver Port: ${state.lanPort}\nChoirSync UDP Discovery: 18764\nChoirSync Host Port: ${state.choirSession.hostPort}"
         ) { activeModal = null }
         "updates" -> AlertDialog(
             onDismissRequest = { activeModal = null },
