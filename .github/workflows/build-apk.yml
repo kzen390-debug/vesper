@@ -1,0 +1,103 @@
+name: Build and Release Vesper APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Rust toolchain & Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Run Rust core unit tests
+        working-directory: rust/vesper-core
+        run: cargo test
+
+      - name: Ensure Android NDK is available
+        run: |
+          if [ -z "$ANDROID_NDK_HOME" ] || [ ! -d "$ANDROID_NDK_HOME" ]; then
+            NDK_DIR=$(ls -d "$ANDROID_HOME/ndk/"* 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -z "$NDK_DIR" ]; then
+              yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;26.3.11579264"
+              NDK_DIR="$ANDROID_HOME/ndk/26.3.11579264"
+            fi
+            echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build Rust native libraries (arm64-v8a & armeabi-v7a)
+        working-directory: rust/vesper-core
+        run: |
+          cargo ndk -t arm64-v8a -t armeabi-v7a -o ../../android/app/src/main/jniLibs build --release
+          ls -lh ../../android/app/src/main/jniLibs/arm64-v8a/libvesper_core.so
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Decode persistent release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/vesper-release.p12"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/vesper-release.p12" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build signed Release APK
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          VERSION_CODE="${{ github.run_number }}"
+          VERSION_NAME="1.0.${{ github.run_number }}"
+          gradle assembleRelease -PvesperVersionCode="$VERSION_CODE" -PvesperVersionName="$VERSION_NAME" --no-daemon
+
+      - name: Prepare release artifacts & SHA-256
+        run: |
+          VERSION_NAME="1.0.${{ github.run_number }}"
+          mkdir -p release-out
+          cp android/app/build/outputs/apk/release/app-release.apk "release-out/Vesper-v${VERSION_NAME}.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "release-out/Vesper-latest.apk"
+          (cd release-out && sha256sum *.apk > SHA256SUMS.txt)
+          cat release-out/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Vesper v1.0.${{ github.run_number }}
+          body: |
+            ## Vesper v1.0.${{ github.run_number }}
+            - **Rust Core (`libvesper_core.so`):** Offline Scripture search, lossless 70–160% pagination, Preview/Live/Blackout isolation, atomic SHA-256 state persistence, and embedded LAN Receiver HTTP server (port `18770`).
+            - **Native Android Shell:** Jetpack Compose Sanctuary Pine UI, native `DisplayManager`/`Presentation` external projector support, and built-in GitHub Releases App Updater.
+            - **Signed with persistent release keystore** for seamless in-place updates.
+          files: |
+            release-out/Vesper-v1.0.${{ github.run_number }}.apk
+            release-out/Vesper-latest.apk
+            release-out/SHA256SUMS.txt

@@ -1,0 +1,11 @@
+target/
+.gradle/
+android/build/
+android/app/build/
+android/app/src/main/jniLibs/
+*.apk
+*.aab
+*.p12
+*.jks
+local.properties
+.idea/

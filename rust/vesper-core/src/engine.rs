@@ -1,0 +1,426 @@
+use crate::bible::{builtin_verses, paginate_text, search_verses, ScriptureVerse};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum OutputStatus {
+    Standby,
+    Live,
+    Blackout,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SlidePayload {
+    pub title: String,
+    pub subtitle: String,
+    pub raw_body: String,
+    pub pages: Vec<String>,
+    pub current_page: usize,
+    pub source_kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiveSnapshot {
+    pub status: OutputStatus,
+    pub slide: Option<SlidePayload>,
+    pub scale_percent: u32,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServiceItem {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub subtitle: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HymnItem {
+    pub id: String,
+    pub title: String,
+    pub author: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SermonNote {
+    pub title: String,
+    pub body: String,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PersistedData {
+    pub scale_percent: u32,
+    pub service_order: Vec<ServiceItem>,
+    pub hymns: Vec<HymnItem>,
+    pub sermon_note: SermonNote,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiStateResponse {
+    pub engine_version: String,
+    pub preview: Option<SlidePayload>,
+    pub live: LiveSnapshot,
+    pub service_order: Vec<ServiceItem>,
+    pub hymns: Vec<HymnItem>,
+    pub sermon_note: SermonNote,
+    pub can_undo_hymn: bool,
+    pub state_sha256: String,
+    pub lan_running: bool,
+    pub lan_port: u16,
+}
+
+pub struct VesperEngine {
+    data_dir: Option<PathBuf>,
+    verses: Vec<ScriptureVerse>,
+    preview: Option<SlidePayload>,
+    live: LiveSnapshot,
+    service_order: Vec<ServiceItem>,
+    hymns: Vec<HymnItem>,
+    removed_hymn_undo: Option<(usize, HymnItem)>,
+    sermon_note: SermonNote,
+    state_sha256: String,
+    pub lan_running: bool,
+    pub lan_port: u16,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    digest.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+impl Default for VesperEngine {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl VesperEngine {
+    pub fn new(data_dir: Option<PathBuf>) -> Self {
+        let mut engine = Self {
+            data_dir,
+            verses: builtin_verses(),
+            preview: None,
+            live: LiveSnapshot {
+                status: OutputStatus::Standby,
+                slide: None,
+                scale_percent: 100,
+                updated_at_ms: now_ms(),
+            },
+            service_order: vec![
+                ServiceItem {
+                    id: "svc-call-to-worship".to_string(),
+                    kind: "SCRIPTURE".to_string(),
+                    title: "Psalm 95:1-2".to_string(),
+                    subtitle: "KJV • Call to Worship".to_string(),
+                    body: "O come, let us sing unto the LORD: let us make a joyful noise to the rock of our salvation. Let us come before his presence with thanksgiving, and make a joyful noise unto him with psalms.".to_string(),
+                },
+                ServiceItem {
+                    id: "svc-benediction".to_string(),
+                    kind: "SCRIPTURE".to_string(),
+                    title: "Philippians 4:6-7".to_string(),
+                    subtitle: "KJV • Benediction".to_string(),
+                    body: "Be careful for nothing; but in every thing by prayer and supplication with thanksgiving let your requests be made known unto God. And the peace of God, which passeth all understanding, shall keep your hearts and minds through Christ Jesus.".to_string(),
+                },
+            ],
+            hymns: vec![
+                HymnItem {
+                    id: "hymn-doxology".to_string(),
+                    title: "Doxology (Old 100th)".to_string(),
+                    author: "Thomas Ken (Public Domain)".to_string(),
+                    body: "Praise God, from whom all blessings flow;
+Praise Him, all creatures here below;
+Praise Him above, ye heavenly host;
+Praise Father, Son, and Holy Ghost. Amen.".to_string(),
+                },
+                HymnItem {
+                    id: "hymn-amazing-grace".to_string(),
+                    title: "Amazing Grace".to_string(),
+                    author: "John Newton (Public Domain)".to_string(),
+                    body: "Amazing grace! how sweet the sound,
+That saved a wretch like me!
+I once was lost, but now am found,
+Was blind, but now I see.
+
+'Twas grace that taught my heart to fear,
+And grace my fears relieved;
+How precious did that grace appear
+The hour I first believed.".to_string(),
+                },
+            ],
+            removed_hymn_undo: None,
+            sermon_note: SermonNote {
+                title: "Sunday Message Draft".to_string(),
+                body: "Private operator notes — never projected to the audience display.".to_string(),
+                updated_at_ms: now_ms(),
+            },
+            state_sha256: String::new(),
+            lan_running: false,
+            lan_port: 18770,
+        };
+        engine.load_from_disk();
+        engine
+    }
+
+    fn state_path(&self) -> Option<PathBuf> {
+        self.data_dir.as_ref().map(|d| d.join("vesper-state.json"))
+    }
+
+    fn hash_path(&self) -> Option<PathBuf> {
+        self.data_dir.as_ref().map(|d| d.join("vesper-state.sha256"))
+    }
+
+    fn load_from_disk(&mut self) {
+        let Some(path) = self.state_path() else { return };
+        if let Ok(bytes) = fs::read(&path) {
+            let computed = sha256_hex(&bytes);
+            if let Some(hp) = self.hash_path() {
+                if let Ok(expected) = fs::read_to_string(&hp) {
+                    if !expected.trim().is_empty() && expected.trim() != computed {
+                        // Preserve damaged bytes as recovery backup
+                        let backup = path.with_extension("json.corrupt-backup");
+                        let _ = fs::write(backup, &bytes);
+                        return;
+                    }
+                }
+            }
+            if let Ok(data) = serde_json::from_slice::<PersistedData>(&bytes) {
+                self.live.scale_percent = data.scale_percent.clamp(70, 160);
+                self.service_order = data.service_order;
+                self.hymns = data.hymns;
+                self.sermon_note = data.sermon_note;
+                self.state_sha256 = computed;
+            }
+        }
+    }
+
+    pub fn save_to_disk(&mut self) {
+        let persisted = PersistedData {
+            scale_percent: self.live.scale_percent,
+            service_order: self.service_order.clone(),
+            hymns: self.hymns.clone(),
+            sermon_note: self.sermon_note.clone(),
+        };
+        if let Ok(bytes) = serde_json::to_vec_pretty(&persisted) {
+            let digest = sha256_hex(&bytes);
+            self.state_sha256 = digest.clone();
+            if let Some(dir) = &self.data_dir {
+                let _ = fs::create_dir_all(dir);
+                if let Some(path) = self.state_path() {
+                    let tmp = path.with_extension("json.tmp");
+                    if fs::write(&tmp, &bytes).is_ok() {
+                        let _ = fs::rename(&tmp, &path);
+                        if let Some(hp) = self.hash_path() {
+                            let htmp = hp.with_extension("sha256.tmp");
+                            if fs::write(&htmp, &digest).is_ok() {
+                                let _ = fs::rename(&htmp, &hp);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn search_scripture(&self, query: &str, translation: &str) -> Vec<ScriptureVerse> {
+        search_verses(&self.verses, query, translation)
+    }
+
+    pub fn set_preview(&mut self, title: String, subtitle: String, body: String, source_kind: String) {
+        let pages = paginate_text(&body, self.live.scale_percent);
+        self.preview = Some(SlidePayload {
+            title,
+            subtitle,
+            raw_body: body,
+            pages,
+            current_page: 0,
+            source_kind,
+        });
+    }
+
+    pub fn publish_preview(&mut self) {
+        if let Some(slide) = self.preview.clone() {
+            self.live.slide = Some(slide);
+            self.live.status = OutputStatus::Live;
+            self.live.updated_at_ms = now_ms();
+        }
+    }
+
+    pub fn publish_direct(&mut self, title: String, subtitle: String, body: String, source_kind: String) {
+        let pages = paginate_text(&body, self.live.scale_percent);
+        let slide = SlidePayload {
+            title,
+            subtitle,
+            raw_body: body,
+            pages,
+            current_page: 0,
+            source_kind,
+        };
+        self.preview = Some(slide.clone());
+        self.live.slide = Some(slide);
+        self.live.status = OutputStatus::Live;
+        self.live.updated_at_ms = now_ms();
+    }
+
+    pub fn set_scale_percent(&mut self, scale: u32) {
+        let clamped = scale.clamp(70, 160);
+        self.live.scale_percent = clamped;
+        if let Some(ref mut p) = self.preview {
+            p.pages = paginate_text(&p.raw_body, clamped);
+            if p.current_page >= p.pages.len() {
+                p.current_page = p.pages.len().saturating_sub(1);
+            }
+        }
+        if let Some(ref mut l) = self.live.slide {
+            l.pages = paginate_text(&l.raw_body, clamped);
+            if l.current_page >= l.pages.len() {
+                l.current_page = l.pages.len().saturating_sub(1);
+            }
+        }
+        self.live.updated_at_ms = now_ms();
+        self.save_to_disk();
+    }
+
+    pub fn step_live_page(&mut self, delta: i32) {
+        if let Some(ref mut slide) = self.live.slide {
+            if slide.pages.is_empty() {
+                return;
+            }
+            let next = (slide.current_page as i32 + delta)
+                .clamp(0, (slide.pages.len() - 1) as i32) as usize;
+            slide.current_page = next;
+            self.live.updated_at_ms = now_ms();
+        }
+    }
+
+    pub fn toggle_blackout(&mut self) {
+        self.live.status = match self.live.status {
+            OutputStatus::Live => OutputStatus::Blackout,
+            OutputStatus::Blackout => {
+                if self.live.slide.is_some() {
+                    OutputStatus::Live
+                } else {
+                    OutputStatus::Standby
+                }
+            }
+            OutputStatus::Standby => OutputStatus::Blackout,
+        };
+        self.live.updated_at_ms = now_ms();
+    }
+
+    pub fn clear_live(&mut self) {
+        self.live.status = OutputStatus::Standby;
+        self.live.slide = None;
+        self.live.updated_at_ms = now_ms();
+    }
+
+    pub fn add_service_item(&mut self, kind: String, title: String, subtitle: String, body: String) {
+        let id = format!("svc-{}", now_ms());
+        self.service_order.push(ServiceItem {
+            id,
+            kind,
+            title,
+            subtitle,
+            body,
+        });
+        self.save_to_disk();
+    }
+
+    pub fn remove_service_item(&mut self, id: &str) {
+        self.service_order.retain(|item| item.id != id);
+        self.save_to_disk();
+    }
+
+    pub fn move_service_item(&mut self, id: &str, direction: i32) {
+        if let Some(idx) = self.service_order.iter().position(|i| i.id == id) {
+            let target = (idx as i32 + direction).clamp(0, self.service_order.len().saturating_sub(1) as i32) as usize;
+            if target != idx {
+                let item = self.service_order.remove(idx);
+                self.service_order.insert(target, item);
+                self.save_to_disk();
+            }
+        }
+    }
+
+    pub fn upsert_hymn(&mut self, id: String, title: String, author: String, body: String) {
+        let clean_id = if id.trim().is_empty() {
+            format!("hymn-{}", now_ms())
+        } else {
+            id
+        };
+        if let Some(existing) = self.hymns.iter_mut().find(|h| h.id == clean_id) {
+            existing.title = title;
+            existing.author = author;
+            existing.body = body;
+        } else {
+            self.hymns.push(HymnItem {
+                id: clean_id,
+                title,
+                author,
+                body,
+            });
+        }
+        self.save_to_disk();
+    }
+
+    pub fn remove_hymn(&mut self, id: &str) {
+        if let Some(idx) = self.hymns.iter().position(|h| h.id == id) {
+            let removed = self.hymns.remove(idx);
+            self.removed_hymn_undo = Some((idx, removed));
+            self.save_to_disk();
+        }
+    }
+
+    pub fn undo_remove_hymn(&mut self) {
+        if let Some((idx, item)) = self.removed_hymn_undo.take() {
+            let insert_at = idx.min(self.hymns.len());
+            self.hymns.insert(insert_at, item);
+            self.save_to_disk();
+        }
+    }
+
+    pub fn save_sermon_note(&mut self, title: String, body: String) {
+        // Strictly private: never touches self.live
+        self.sermon_note = SermonNote {
+            title,
+            body,
+            updated_at_ms: now_ms(),
+        };
+        self.save_to_disk();
+    }
+
+    pub fn live_snapshot(&self) -> LiveSnapshot {
+        self.live.clone()
+    }
+
+    pub fn ui_state(&self) -> UiStateResponse {
+        UiStateResponse {
+            engine_version: env!("CARGO_PKG_VERSION").to_string(),
+            preview: self.preview.clone(),
+            live: self.live.clone(),
+            service_order: self.service_order.clone(),
+            hymns: self.hymns.clone(),
+            sermon_note: self.sermon_note.clone(),
+            can_undo_hymn: self.removed_hymn_undo.is_some(),
+            state_sha256: self.state_sha256.clone(),
+            lan_running: self.lan_running,
+            lan_port: self.lan_port,
+        }
+    }
+}

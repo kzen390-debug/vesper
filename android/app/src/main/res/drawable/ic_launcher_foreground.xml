@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Open Scripture Book -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#C89B3C"
+        android:strokeWidth="4.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M28,68 C36,63 46,63 54,68 C62,63 72,63 80,68 L80,44 C72,39 62,39 54,44 C46,39 36,39 28,44 Z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#F6F1E7"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:pathData="M54,44 L54,68" />
+    <!-- Worship Soundwave Arcs -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#C89B3C"
+        android:strokeWidth="3.0"
+        android:strokeLineCap="round"
+        android:pathData="M43,34 C47,30 61,30 65,34" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#F6F1E7"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
+        android:pathData="M36,27 C45,20 63,20 72,27" />
+</vector>
