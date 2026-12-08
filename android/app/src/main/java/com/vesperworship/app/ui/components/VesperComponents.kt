@@ -1,0 +1,448 @@
+package com.vesperworship.app.ui.components
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.vesperworship.app.ui.theme.*
+
+/**
+ * Restrained ambient light field behind obsidian surfaces so floating glass panels
+ * catch realistic specular depth without neon/rainbow AI-slop gradients.
+ */
+@Composable
+fun VesperAmbientBackground(
+    accent: Color,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color(0xFF080B10))
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        accent.copy(alpha = 0.16f),
+                        accent.copy(alpha = 0.05f),
+                        Color.Transparent
+                    ),
+                    center = Offset(size.width * 0.85f, size.height * 0.08f),
+                    radius = size.maxDimension * 0.58f
+                ),
+                center = Offset(size.width * 0.85f, size.height * 0.08f),
+                radius = size.maxDimension * 0.58f
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        accent.copy(alpha = 0.07f),
+                        Color.Transparent
+                    ),
+                    center = Offset(size.width * 0.12f, size.height * 0.88f),
+                    radius = size.maxDimension * 0.45f
+                ),
+                center = Offset(size.width * 0.12f, size.height * 0.88f),
+                radius = size.maxDimension * 0.45f
+            )
+        }
+        content()
+    }
+}
+
+/**
+ * Frosted glass container with a subtle top-lit 1dp specular hairline border
+ * and layered translucent fill. Reserved for elevated docks, hero cards, and headers.
+ */
+@Composable
+fun GlassSurface(
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(20.dp),
+    tint: Color = Color(0xCC121926),
+    accentBorder: Color = Color.White,
+    borderAlpha: Float = 0.14f,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val borderBrush = Brush.verticalGradient(
+        colors = listOf(
+            accentBorder.copy(alpha = borderAlpha),
+            Color.White.copy(alpha = 0.05f),
+            Color.White.copy(alpha = 0.02f)
+        )
+    )
+    val sheenBrush = Brush.verticalGradient(
+        colors = listOf(
+            Color.White.copy(alpha = 0.055f),
+            Color.Transparent
+        )
+    )
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(tint)
+            .background(sheenBrush)
+            .border(BorderStroke(1.dp, borderBrush), shape),
+        content = content
+    )
+}
+
+/**
+ * Tactile interactive glass card with spring press-scale and subtle haptic feedback.
+ */
+@Composable
+fun TactileGlassCard(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(22.dp),
+    tint: Color = Color(0xCC131B2A),
+    accentBorder: Color = Color.White,
+    borderAlpha: Float = 0.22f,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.975f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "cardScale"
+    )
+    GlassSurface(
+        modifier = modifier
+            .scale(scale)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                }
+            ),
+        shape = shape,
+        tint = tint,
+        accentBorder = accentBorder,
+        borderAlpha = if (pressed) (borderAlpha + 0.14f).coerceAtMost(0.6f) else borderAlpha,
+        content = content
+    )
+}
+
+/**
+ * Custom animated sliding-pill segmented toggle (replaces stock Material 3 purple segmented buttons).
+ */
+@Composable
+fun VesperSegmentedToggle(
+    options: List<String>,
+    selectedIndex: Int,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onSelect: (Int) -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    val shape = RoundedCornerShape(14.dp)
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(42.dp)
+            .clip(shape)
+            .background(Color(0xB80E1420))
+            .border(1.dp, Color.White.copy(alpha = 0.08f), shape)
+            .padding(3.dp)
+    ) {
+        val count = options.size.coerceAtLeast(1)
+        val segmentWidth: Dp = maxWidth / count
+        val indicatorOffset by animateDpAsState(
+            targetValue = segmentWidth * selectedIndex.coerceIn(0, count - 1),
+            animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMedium),
+            label = "segOffset"
+        )
+        Box(
+            modifier = Modifier
+                .offset(x = indicatorOffset)
+                .width(segmentWidth)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(11.dp))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(accent.copy(alpha = 0.28f), accent.copy(alpha = 0.16f))
+                    )
+                )
+                .border(1.dp, accent.copy(alpha = 0.42f), RoundedCornerShape(11.dp))
+        )
+        Row(modifier = Modifier.fillMaxSize()) {
+            options.forEachIndexed { idx, label ->
+                val isSelected = idx == selectedIndex
+                val textColor by animateColorAsState(
+                    targetValue = if (isSelected) TextPrimary else TextSecondary,
+                    animationSpec = tween(180),
+                    label = "segColor"
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(11.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            if (!isSelected) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelect(idx)
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        color = textColor,
+                        fontSize = 12.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Sleek custom pill chip with specular hairline border (replaces stock Material FilterChip).
+ */
+@Composable
+fun VesperPillChip(
+    label: String,
+    selected: Boolean,
+    accent: Color = ChoirCobalt,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    val bg by animateColorAsState(
+        targetValue = if (selected) accent.copy(alpha = 0.22f) else Color(0x99141C2B),
+        animationSpec = tween(160),
+        label = "chipBg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) accent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.08f),
+        animationSpec = tween(160),
+        label = "chipBorder"
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (selected) TextPrimary else TextSecondary,
+        animationSpec = tween(160),
+        label = "chipText"
+    )
+    Box(
+        modifier = modifier
+            .height(32.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(bg)
+            .border(1.dp, borderColor, RoundedCornerShape(999.dp))
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(horizontal = 13.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = textColor,
+            fontSize = 11.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1
+        )
+    }
+}
+
+/**
+ * Breathing live-status indicator dot with subtle ambient pulse ring.
+ */
+@Composable
+fun VesperLivePulseDot(
+    active: Boolean,
+    activeColor: Color = LiveRed,
+    idleColor: Color = TextTertiary,
+    size: Dp = 8.dp
+) {
+    if (!active) {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(idleColor)
+        )
+        return
+    }
+    val infinite = rememberInfiniteTransition(label = "pulse")
+    val ringScale by infinite.animateFloat(
+        initialValue = 1f,
+        targetValue = 2.1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1300, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "ringScale"
+    )
+    val ringAlpha by infinite.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1300, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "ringAlpha"
+    )
+    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(size * 2.2f)) {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .scale(ringScale)
+                .clip(CircleShape)
+                .background(activeColor.copy(alpha = ringAlpha))
+        )
+        Box(
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(activeColor)
+        )
+    }
+}
+
+/**
+ * Slim Apple-Music / Sonos style scrubber bar with smooth tap + drag seeking.
+ */
+@Composable
+fun VesperCompactScrubber(
+    fraction: Float,
+    enabled: Boolean,
+    accent: Color = ChoirCobalt,
+    modifier: Modifier = Modifier,
+    onScrub: (Float) -> Unit,
+    onScrubFinished: () -> Unit = {}
+) {
+    val clamped = fraction.coerceIn(0f, 1f)
+    var dragging by remember { mutableStateOf(false) }
+    val thumbRadius by animateDpAsState(
+        targetValue = if (dragging) 7.5.dp else 5.5.dp,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "thumbR"
+    )
+    val trackHeight by animateDpAsState(
+        targetValue = if (dragging) 5.5.dp else 4.dp,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "trackH"
+    )
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(26.dp)
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                detectTapGestures { offset ->
+                    val f = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                    onScrub(f)
+                    onScrubFinished()
+                }
+            }
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        dragging = true
+                        onScrub((offset.x / size.width.toFloat()).coerceIn(0f, 1f))
+                    },
+                    onDragEnd = {
+                        dragging = false
+                        onScrubFinished()
+                    },
+                    onDragCancel = {
+                        dragging = false
+                        onScrubFinished()
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        onScrub((change.position.x / size.width.toFloat()).coerceIn(0f, 1f))
+                    }
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val cy = size.height / 2f
+            val th = trackHeight.toPx()
+            val tr = th / 2f
+            val activeW = (size.width * clamped).coerceIn(0f, size.width)
+            // Inactive track
+            drawRoundRect(
+                color = Color.White.copy(alpha = 0.12f),
+                topLeft = Offset(0f, cy - tr),
+                size = Size(size.width, th),
+                cornerRadius = CornerRadius(tr, tr)
+            )
+            // Active fill
+            if (activeW > 0f) {
+                drawRoundRect(
+                    brush = Brush.horizontalGradient(listOf(accent.copy(alpha = 0.78f), accent)),
+                    topLeft = Offset(0f, cy - tr),
+                    size = Size(activeW, th),
+                    cornerRadius = CornerRadius(tr, tr)
+                )
+            }
+            // Thumb
+            if (enabled) {
+                drawCircle(
+                    color = accent.copy(alpha = 0.25f),
+                    radius = thumbRadius.toPx() + 4f,
+                    center = Offset(activeW, cy)
+                )
+                drawCircle(
+                    color = TextPrimary,
+                    radius = thumbRadius.toPx(),
+                    center = Offset(activeW, cy)
+                )
+            }
+        }
+    }
+}

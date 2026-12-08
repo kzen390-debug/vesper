@@ -9,7 +9,12 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -185,7 +190,20 @@ private fun VesperAppShell(
 
     Box(modifier = Modifier.fillMaxSize().background(ObsidianCanvas)) {
         if (engineReady) {
-            when (route) {
+            AnimatedContent(
+                targetState = route,
+                transitionSpec = {
+                    if (targetState != VesperRoute.HOME) {
+                        (fadeIn(tween(220)) + slideInHorizontally(tween(240)) { it / 10 })
+                            .togetherWith(fadeOut(tween(160)))
+                    } else {
+                        (fadeIn(tween(220)) + slideInHorizontally(tween(240)) { -it / 10 })
+                            .togetherWith(fadeOut(tween(160)))
+                    }
+                },
+                label = "routeTransition"
+            ) { currentRoute ->
+            when (currentRoute) {
                 VesperRoute.HOME -> VesperHomeScreen(
                     state = uiState,
                     updateInfo = updateInfo,
@@ -233,6 +251,7 @@ private fun VesperAppShell(
                     onApplyJson = ::applyJson,
                     onBackHome = { route = VesperRoute.HOME }
                 )
+            }
             }
         }
 

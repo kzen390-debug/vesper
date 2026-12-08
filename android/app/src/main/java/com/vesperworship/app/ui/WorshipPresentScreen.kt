@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vesperworship.app.model.*
 import com.vesperworship.app.nativebridge.VesperNative
+import com.vesperworship.app.ui.components.*
 import com.vesperworship.app.ui.theme.*
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -44,8 +45,9 @@ fun WorshipPresentScreen(
         if (outputActive) confirmExit = true else onBackHome()
     }
 
+    VesperAmbientBackground(accent = WorshipGold) {
     Scaffold(
-        containerColor = ObsidianCanvas,
+        containerColor = Color.Transparent,
         topBar = {
             Column(
                 modifier = Modifier
@@ -112,7 +114,7 @@ fun WorshipPresentScreen(
             }
         },
         bottomBar = {
-            NavigationBar(containerColor = SlateCard) {
+            NavigationBar(containerColor = Color(0xD90E1420)) {
                 val tabs = listOf(
                     Triple("Bible", Icons.Default.MenuBook, 0),
                     Triple("Songs", Icons.Default.MusicNote, 1),

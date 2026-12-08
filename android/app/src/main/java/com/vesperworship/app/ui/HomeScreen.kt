@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.vesperworship.app.BuildConfig
 import com.vesperworship.app.model.VesperUiState
+import com.vesperworship.app.ui.components.*
 import com.vesperworship.app.ui.theme.*
 import com.vesperworship.app.updater.ReleaseInfo
 import java.io.File
@@ -54,10 +55,10 @@ fun VesperHomeScreen(
     val context = LocalContext.current
     var activeModal by remember { mutableStateOf<String?>(null) }
 
+    VesperAmbientBackground(accent = ChoirCobalt) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianCanvas)
             .statusBarsPadding()
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
@@ -141,11 +142,12 @@ fun VesperHomeScreen(
 
         Spacer(Modifier.height(28.dp))
         Text(
-            text = "Vesper • Built with Rust",
+            text = "Vesper v${BuildConfig.VERSION_NAME} • Rust Audio & Stage Engine",
             color = TextTertiary,
             fontSize = 11.sp,
             letterSpacing = 0.6.sp
         )
+    }
     }
 
     when (activeModal) {
@@ -329,43 +331,60 @@ private fun HeroModeCard(
     borderTint: Color,
     onClick: () -> Unit
 ) {
-    Surface(
+    TactileGlassCard(
+        onClick = onClick,
         shape = RoundedCornerShape(22.dp),
-        color = SlateCard,
-        border = BorderStroke(1.dp, borderTint),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
-            .clickable(onClick = onClick)
+        tint = surfaceTint.copy(alpha = 0.72f),
+        accentBorder = accent,
+        borderAlpha = 0.32f,
+        modifier = Modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Brush.horizontalGradient(listOf(surfaceTint, SlateCard)))
-                .padding(horizontal = 20.dp, vertical = 22.dp),
+                .padding(horizontal = 18.dp, vertical = 20.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(54.dp)
-                    .clip(CircleShape)
-                    .background(accent.copy(alpha = 0.16f)),
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(accent.copy(alpha = 0.18f)),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(icon, contentDescription = title, tint = accent, modifier = Modifier.size(26.dp))
+                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(26.dp))
             }
             Spacer(Modifier.width(16.dp))
-            Column(Modifier.weight(1f)) {
-                Text(title, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 19.sp)
-                Spacer(Modifier.height(4.dp))
-                Text(subtitle, color = TextSecondary, fontSize = 13.sp, lineHeight = 18.sp)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = TextPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = (-0.2).sp
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = subtitle,
+                    color = TextSecondary,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp
+                )
             }
-            Icon(
-                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = null,
-                tint = accent.copy(alpha = 0.85f),
-                modifier = Modifier.size(24.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.06f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
         }
     }
 }
@@ -378,41 +397,32 @@ private fun UtilityTile(
     showBadge: Boolean = false,
     onClick: () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = SlateCard,
-        border = BorderStroke(1.dp, SubtleHairline),
-        modifier = modifier
-            .height(82.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
+    TactileGlassCard(
+        onClick = onClick,
+        shape = RoundedCornerShape(18.dp),
+        tint = Color(0xBD121926),
+        accentBorder = if (showBadge) WorshipGold else Color.White,
+        borderAlpha = if (showBadge) 0.38f else 0.11f,
+        modifier = modifier.height(82.dp)
     ) {
-        Box(Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.fillMaxSize().padding(10.dp)) {
             if (showBadge) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(10.dp)
                         .size(8.dp)
                         .clip(CircleShape)
                         .background(WorshipGold)
                 )
             }
             Column(
-                modifier = Modifier.fillMaxSize().padding(10.dp),
+                modifier = Modifier.align(Alignment.Center),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                Icon(icon, contentDescription = label, tint = ChoirCobalt.copy(alpha = 0.9f), modifier = Modifier.size(22.dp))
+                Icon(icon, contentDescription = label, tint = if (showBadge) WorshipGold else TextPrimary.copy(alpha = 0.88f), modifier = Modifier.size(22.dp))
                 Spacer(Modifier.height(7.dp))
-                Text(
-                    label,
-                    color = TextSecondary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1
-                )
+                Text(label, color = TextSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
             }
         }
     }
