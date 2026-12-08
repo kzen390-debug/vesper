@@ -547,3 +547,18 @@ pub extern "system" fn Java_com_vesperworship_app_nativebridge_VesperNative_setC
     let json = state_json(&eng);
     ret_str(&mut env, &json)
 }
+
+#[no_mangle]
+pub extern "system" fn Java_com_vesperworship_app_nativebridge_VesperNative_setCustomBgPath(
+    mut env: JNIEnv,
+    _c: JClass,
+    path: JString,
+) -> jstring {
+    let p = jstr(&mut env, path);
+    let eng = get_engine();
+    if let Ok(mut g) = eng.lock() {
+        g.set_custom_bg_path(p);
+    }
+    let json = state_json(&eng);
+    ret_str(&mut env, &json)
+}

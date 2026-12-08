@@ -3,6 +3,12 @@ package com.vesperworship.app.choirsync
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.sqrt
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
@@ -230,5 +236,118 @@ object VesperAudioManager {
             if (idx >= 0 && cursor.moveToFirst()) return cursor.getString(idx)
         }
         return null
+    }
+
+    private val onsetCache = ConcurrentHashMap<String, Long>()
+
+    /**
+     * Measures leading silence (first musical onset in ms) using MediaExtractor + MediaCodec PCM RMS.
+     * Cached per file path + length; returns 0L safely on any unsupported format or error.
+     * Enables cross-role ChoirSync alignment when Host and Singer play different vocal stem files.
+     */
+    fun detectLeadingSilenceMs(path: String): Long {
+        if (path.isBlank()) return 0L
+        val file = File(path)
+        if (!file.exists() || file.length() <= 0L) return 0L
+        val cacheKey = "${file.absolutePath}:${file.length()}:${file.lastModified()}"
+        onsetCache[cacheKey]?.let { return it }
+
+        val detected = runCatching {
+            val extractor = MediaExtractor()
+            try {
+                extractor.setDataSource(path)
+                var audioTrack = -1
+                var format: MediaFormat? = null
+                for (i in 0 until extractor.trackCount) {
+                    val f = extractor.getTrackFormat(i)
+                    val mime = f.getString(MediaFormat.KEY_MIME) ?: continue
+                    if (mime.startsWith("audio/")) {
+                        audioTrack = i
+                        format = f
+                        break
+                    }
+                }
+                if (audioTrack < 0 || format == null) return@runCatching 0L
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: return@runCatching 0L
+                extractor.selectTrack(audioTrack)
+                val codec = MediaCodec.createDecoderByType(mime)
+                try {
+                    codec.configure(format, null, null, 0)
+                    codec.start()
+                    val info = MediaCodec.BufferInfo()
+                    var sawInputEos = false
+                    var onsetMs = 0L
+                    var consecutiveLoud = 0
+                    val maxScanUs = 6_500_000L // scan at most first 6.5s
+                    val rmsThreshold = 520.0   // ~ -36 dBFS on 16-bit PCM
+
+                    for (iter in 0 until 450) {
+                        if (!sawInputEos) {
+                            val inIdx = codec.dequeueInputBuffer(5_000)
+                            if (inIdx >= 0) {
+                                val buf = codec.getInputBuffer(inIdx)
+                                if (buf != null) {
+                                    val sampleSize = extractor.readSampleData(buf, 0)
+                                    val pts = extractor.sampleTime
+                                    if (sampleSize < 0 || pts > maxScanUs) {
+                                        codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                        sawInputEos = true
+                                    } else {
+                                        codec.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
+                                        extractor.advance()
+                                    }
+                                }
+                            }
+                        }
+                        val outIdx = codec.dequeueOutputBuffer(info, 5_000)
+                        if (outIdx >= 0) {
+                            val outBuf = codec.getOutputBuffer(outIdx)
+                            if (outBuf != null && info.size >= 4) {
+                                outBuf.position(info.offset)
+                                outBuf.limit(info.offset + info.size)
+                                val shortBuf = outBuf.asShortBuffer()
+                                val n = shortBuf.remaining()
+                                if (n > 0) {
+                                    var sumSq = 0.0
+                                    val step = (n / 256).coerceAtLeast(1)
+                                    var count = 0
+                                    var idx = 0
+                                    while (idx < n) {
+                                        val s = shortBuf.get(idx).toDouble()
+                                        sumSq += s * s
+                                        count++
+                                        idx += step
+                                    }
+                                    val rms = if (count > 0) sqrt(sumSq / count) else 0.0
+                                    if (rms >= rmsThreshold) {
+                                        consecutiveLoud++
+                                        if (consecutiveLoud >= 2) {
+                                            onsetMs = (info.presentationTimeUs / 1000L).coerceAtLeast(0L)
+                                            codec.releaseOutputBuffer(outIdx, false)
+                                            break
+                                        }
+                                    } else {
+                                        consecutiveLoud = 0
+                                    }
+                                }
+                            }
+                            codec.releaseOutputBuffer(outIdx, false)
+                            if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+                        } else if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER && sawInputEos) {
+                            break
+                        }
+                    }
+                    onsetMs.coerceIn(0L, 6_000L)
+                } finally {
+                    runCatching { codec.stop() }
+                    runCatching { codec.release() }
+                }
+            } finally {
+                runCatching { extractor.release() }
+            }
+        }.getOrDefault(0L)
+
+        onsetCache[cacheKey] = detected
+        return detected
     }
 }

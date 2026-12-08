@@ -337,7 +337,7 @@ pub fn builtin_hymns() -> Vec<(String, String, String, String)> {
         let Some(title) = parts.next() else { continue };
         let Some(author) = parts.next() else { continue };
         let Some(body_esc) = parts.next() else { continue };
-        let body = body_esc.replace("\\n", "\n");
+        let body = clean_hymn_body(&body_esc.replace("\\n", "\n"));
         if !title.is_empty() && !body.is_empty() {
             out.push((id.to_string(), title.to_string(), author.to_string(), body));
         }
@@ -345,6 +345,43 @@ pub fn builtin_hymns() -> Vec<(String, String, String, String)> {
     out
 }
 
+
+
+fn is_standalone_verse_marker(line: &str) -> bool {
+    let t = line.trim();
+    if t.is_empty() {
+        return false;
+    }
+    let stripped = t.trim_end_matches(|c: char| c == '.' || c == ')' || c == ':').trim();
+    if !stripped.is_empty() && stripped.len() <= 3 && stripped.chars().all(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    let lower = stripped.to_lowercase();
+    for prefix in ["verse ", "stanza ", "v"] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            let r = rest.trim();
+            if !r.is_empty() && r.len() <= 3 && r.chars().all(|c| c.is_ascii_digit()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn clean_hymn_body(raw: &str) -> String {
+    let mut cleaned_stanzas: Vec<String> = Vec::new();
+    for stanza in raw.replace("\r\n", "\n").split("\n\n") {
+        let lines: Vec<&str> = stanza
+            .lines()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty() && !is_standalone_verse_marker(l))
+            .collect();
+        if !lines.is_empty() {
+            cleaned_stanzas.push(lines.join("\n"));
+        }
+    }
+    cleaned_stanzas.join("\n\n")
+}
 
 /// Builds clean presentation slides:
 /// - For HYMN (songs): Slide 1 is ALWAYS a dedicated Title Slide; Slide 2+ are lyrics-only stanzas.
@@ -363,7 +400,8 @@ pub fn paginate_slide(title: &str, subtitle: &str, body: &str, source_kind: &str
             pages.push(clean_title.to_string());
         }
         let max_chars: usize = ((240.0 * (100.0 / clamped as f64)).round() as usize).clamp(110, 340);
-        let trimmed = body.trim();
+        let cleaned = clean_hymn_body(body);
+        let trimmed = cleaned.trim();
         if !trimmed.is_empty() {
             for stanza in trimmed.split("\n\n") {
                 let st = stanza.trim();
@@ -394,7 +432,7 @@ pub fn paginate_slide(title: &str, subtitle: &str, body: &str, source_kind: &str
 
     // SCRIPTURE or general: preserve multiple selected verses together on the same slide
     // and only split at verse/line boundaries if genuinely exceeding safe readable capacity.
-    let max_chars: usize = ((380.0 * (100.0 / clamped as f64)).round() as usize).clamp(180, 520);
+    let max_chars: usize = ((580.0 * (100.0 / clamped as f64)).round() as usize).clamp(380, 720);
     let trimmed = body.trim();
     if trimmed.is_empty() {
         return vec![String::new()];
@@ -460,5 +498,15 @@ mod tests {
         let pages = paginate_slide("John 3:16–17", "KJV", body, "SCRIPTURE", 100);
         assert_eq!(pages.len(), 1, "Two short verses must display together on one slide");
         assert!(pages[0].contains("16 For God") && pages[0].contains("17 For God"));
+    }
+
+    #[test]
+    fn hymn_strips_standalone_verse_numbers() {
+        let body = "1\n\nJesus, Jesus, how I trust Him!\nHow I've proved Him o'er and o'er\n\n2\n\nO how sweet to trust in Jesus";
+        let pages = paginate_slide("'Tis So Sweet", "Classic Hymnal", body, "HYMN", 160);
+        assert_eq!(pages.len(), 3);
+        assert_eq!(pages[0], "'Tis So Sweet\nClassic Hymnal");
+        assert!(pages[1].starts_with("Jesus, Jesus"));
+        assert!(!pages.iter().any(|p| p.trim() == "1" || p.trim() == "2"));
     }
 }

@@ -71,7 +71,13 @@ async function poll(){
       badge.textContent = 'BLACKOUT';
     } else if(d.status === 'LOGO'){
       b.classList.remove('blackout');
-      b.style.background = bg; b.style.color = fg; t.style.color = acc;
+      const hasBg = d.custom_bg_path && d.custom_bg_path.length > 0;
+      if (hasBg && d.status !== 'BLACKOUT') {
+        b.style.background = `linear-gradient(rgba(6,9,14,0.52),rgba(6,9,14,0.62)), url('/api/bg?t=${d.updated_at_ms || 0}') center/cover no-repeat`;
+      } else {
+        b.style.background = bg;
+      }
+      b.style.color = fg; t.style.color = acc;
       t.style.display = 'block';
       t.textContent = 'VESPER';
       c.className = 'body';
@@ -84,7 +90,13 @@ async function poll(){
       badge.textContent = 'LOGO';
     } else if(d.status === 'LIVE' && d.slide){
       b.classList.remove('blackout');
-      b.style.background = bg; b.style.color = fg; t.style.color = acc;
+      const hasBg = d.custom_bg_path && d.custom_bg_path.length > 0;
+      if (hasBg && d.status !== 'BLACKOUT') {
+        b.style.background = `linear-gradient(rgba(6,9,14,0.52),rgba(6,9,14,0.62)), url('/api/bg?t=${d.updated_at_ms || 0}') center/cover no-repeat`;
+      } else {
+        b.style.background = bg;
+      }
+      b.style.color = fg; t.style.color = acc;
       const align = d.text_align || 'center';
       w.style.textAlign = align;
       c.style.textAlign = align;
@@ -122,7 +134,13 @@ async function poll(){
       badge.textContent = 'LIVE ' + (d.slide.current_page + 1) + '/' + total;
     } else {
       b.classList.remove('blackout');
-      b.style.background = bg; b.style.color = fg; t.style.color = acc;
+      const hasBg = d.custom_bg_path && d.custom_bg_path.length > 0;
+      if (hasBg && d.status !== 'BLACKOUT') {
+        b.style.background = `linear-gradient(rgba(6,9,14,0.52),rgba(6,9,14,0.62)), url('/api/bg?t=${d.updated_at_ms || 0}') center/cover no-repeat`;
+      } else {
+        b.style.background = bg;
+      }
+      b.style.color = fg; t.style.color = acc;
       t.style.display = 'block';
       t.textContent = 'VESPER';
       c.className = 'body';
@@ -156,6 +174,20 @@ pub fn start_server(engine: Arc<Mutex<VesperEngine>>, port: u16) -> bool {
                     let mut buf = [0u8; 1024];
                     let n = stream.read(&mut buf).unwrap_or(0);
                     let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.starts_with("GET /api/bg") {
+                        let bg_path = engine.lock().map(|g| g.live.custom_bg_path.clone()).unwrap_or_default();
+                        if !bg_path.is_empty() {
+                            if let Ok(bytes) = std::fs::read(&bg_path) {
+                                let mime = if bg_path.to_lowercase().ends_with(".png") { "image/png" } else { "image/jpeg" };
+                                let hdr = format!("HTTP/1.1 200 OK\r\nContent-Type: {}\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", mime, bytes.len());
+                                let _ = stream.write_all(hdr.as_bytes());
+                                let _ = stream.write_all(&bytes);
+                                continue;
+                            }
+                        }
+                        let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        continue;
+                    }
                     let (ct, body) = if req.starts_with("GET /api/live.json") {
                         let json = engine.lock().ok().and_then(|g| serde_json::to_string(&g.live_snapshot()).ok()).unwrap_or_else(|| "{}".into());
                         ("application/json; charset=utf-8", json)

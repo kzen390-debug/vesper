@@ -136,7 +136,8 @@ class MainActivity : ComponentActivity() {
             fontFamily = st.fontFamily,
             fontWeight = st.fontWeight,
             textAlign = st.textAlign,
-            lineSpacingPct = st.lineSpacingPct
+            lineSpacingPct = st.lineSpacingPct,
+            customBgPath = st.customBgPath
         )
     }
 

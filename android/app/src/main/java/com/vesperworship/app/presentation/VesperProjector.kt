@@ -2,7 +2,12 @@ package com.vesperworship.app.presentation
 
 import android.app.Presentation
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.LayerDrawable
+import java.io.File
 import android.graphics.Typeface
 import android.os.Bundle
 import android.util.TypedValue
@@ -20,6 +25,35 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
     private lateinit var titleView: TextView
     private lateinit var bodyView: TextView
     private lateinit var footerView: TextView
+    private var cachedBgPath: String = ""
+    private var cachedBgDrawable: LayerDrawable? = null
+
+    private fun applyBackground(bgColor: Int, customBgPath: String, blackout: Boolean) {
+        if (blackout) {
+            applyBackground(Color.BLACK, customBgPath, blackout = true)
+            return
+        }
+        if (customBgPath.isNotBlank()) {
+            if (customBgPath != cachedBgPath || cachedBgDrawable == null) {
+                cachedBgPath = customBgPath
+                cachedBgDrawable = runCatching {
+                    val f = File(customBgPath)
+                    if (!f.exists()) null else {
+                        val bmp = BitmapFactory.decodeFile(f.absolutePath)
+                        if (bmp != null) {
+                            LayerDrawable(arrayOf(BitmapDrawable(context.resources, bmp), ColorDrawable(Color.parseColor("#8806090E"))))
+                        } else null
+                    }
+                }.getOrNull()
+            }
+            val d = cachedBgDrawable
+            if (d != null) {
+                root.background = d
+                return
+            }
+        }
+        root.setBackgroundColor(bgColor)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -118,7 +152,8 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
         fontFamily: String = "serif",
         fontWeight: String = "normal",
         textAlign: String = "center",
-        lineSpacingPct: Int = 135
+        lineSpacingPct: Int = 135,
+        customBgPath: String = ""
     ) {
         if (!::root.isInitialized) return
         val (bg, fg, acc) = themeColors(themeId)
@@ -129,14 +164,14 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
             "BLACKOUT" -> {
                 logoView.visibility = View.GONE
                 titleView.visibility = View.GONE
-                root.setBackgroundColor(Color.BLACK)
+                applyBackground(Color.BLACK, customBgPath, blackout = true)
                 bodyView.text = ""
                 footerView.text = ""
             }
             "LOGO" -> {
                 logoView.visibility = View.VISIBLE
                 titleView.visibility = View.VISIBLE
-                root.setBackgroundColor(bg)
+                applyBackground(bg, customBgPath, blackout = false)
                 titleView.setTextColor(acc)
                 bodyView.setTextColor(fg)
                 titleView.text = "VESPER"
@@ -148,7 +183,7 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
             }
             "LIVE" -> {
                 logoView.visibility = View.GONE
-                root.setBackgroundColor(bg)
+                applyBackground(bg, customBgPath, blackout = false)
                 titleView.setTextColor(acc)
                 bodyView.gravity = resolveGravity(textAlign)
                 bodyView.typeface = resolveTypeface(fontFamily, fontWeight)
@@ -181,7 +216,7 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
             else -> {
                 logoView.visibility = View.VISIBLE
                 titleView.visibility = View.VISIBLE
-                root.setBackgroundColor(bg)
+                applyBackground(bg, customBgPath, blackout = false)
                 titleView.setTextColor(acc)
                 bodyView.setTextColor(fg)
                 titleView.text = "VESPER"

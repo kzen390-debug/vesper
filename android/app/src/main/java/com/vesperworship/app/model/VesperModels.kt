@@ -75,6 +75,7 @@ data class VesperUiState(
     val fontWeight: String = "normal",
     val textAlign: String = "center",
     val lineSpacingPct: Int = 135,
+    val customBgPath: String = "",
     val serviceOrder: List<ServiceUi> = emptyList(),
     val hymns: List<HymnUi> = emptyList(),
     val noteTitle: String = "",
@@ -131,6 +132,7 @@ fun parseState(raw: String): VesperUiState {
         fontWeight = liveObj?.optString("font_weight", "normal") ?: "normal",
         textAlign = liveObj?.optString("text_align", "center") ?: "center",
         lineSpacingPct = liveObj?.optInt("line_spacing_pct", 135) ?: 135,
+        customBgPath = liveObj?.optString("custom_bg_path", "") ?: "",
         serviceOrder = (0 until svcArr.length()).map { i ->
             val o = svcArr.getJSONObject(i)
             ServiceUi(o.optString("id"), o.optString("kind"), o.optString("title"), o.optString("subtitle"), o.optString("body"))

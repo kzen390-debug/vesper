@@ -39,6 +39,8 @@ pub struct LiveSnapshot {
     pub text_align: String,
     #[serde(default = "default_line_spacing")]
     pub line_spacing_pct: u32,
+    #[serde(default)]
+    pub custom_bg_path: String,
     pub updated_at_ms: u64,
 }
 
@@ -81,6 +83,8 @@ pub struct PersistedData {
     pub text_align: String,
     #[serde(default = "default_line_spacing")]
     pub line_spacing_pct: u32,
+    #[serde(default)]
+    pub custom_bg_path: String,
     pub service_order: Vec<ServiceItem>,
     pub hymns: Vec<HymnItem>,
     pub sermon_note: SermonNote,
@@ -159,6 +163,7 @@ impl VesperEngine {
                 font_weight: default_font_weight(),
                 text_align: default_text_align(),
                 line_spacing_pct: default_line_spacing(),
+                custom_bg_path: String::new(),
                 updated_at_ms: now_ms(),
             },
             service_order: vec![
@@ -226,6 +231,7 @@ impl VesperEngine {
                 self.live.font_weight = data.font_weight;
                 self.live.text_align = data.text_align;
                 self.live.line_spacing_pct = data.line_spacing_pct.clamp(105, 190);
+                self.live.custom_bg_path = data.custom_bg_path;
                 self.service_order = data.service_order;
                 self.hymns = data.hymns;
                 if self.hymns.len() < 20 {
@@ -258,6 +264,7 @@ impl VesperEngine {
             font_weight: self.live.font_weight.clone(),
             text_align: self.live.text_align.clone(),
             line_spacing_pct: self.live.line_spacing_pct,
+            custom_bg_path: self.live.custom_bg_path.clone(),
             service_order: self.service_order.clone(),
             hymns: self.hymns.clone(),
             sermon_note: self.sermon_note.clone(),
@@ -322,6 +329,12 @@ impl VesperEngine {
         self.live.slide = Some(slide);
         self.live.status = OutputStatus::Live;
         self.live.updated_at_ms = now_ms();
+    }
+
+    pub fn set_custom_bg_path(&mut self, path: String) {
+        self.live.custom_bg_path = path.trim().to_string();
+        self.live.updated_at_ms = now_ms();
+        self.save_to_disk();
     }
 
     pub fn set_presentation_style(&mut self, font_family: String, font_weight: String, text_align: String, line_spacing_pct: u32) {

@@ -26,8 +26,20 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import android.graphics.BitmapFactory
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.ImeAction
 import com.vesperworship.app.choirsync.OnlineSongResult
 import com.vesperworship.app.choirsync.OnlineSongsClient
+import com.vesperworship.app.choirsync.VesperAudioManager
+import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.rememberScrollState
@@ -232,6 +244,18 @@ fun WorshipPresentScreen(
                         ) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onApplyJson(VesperNative.setOutputMode("LIVE"))
+                        }
+                        StageModePill(
+                            label = "Stop",
+                            selected = state.liveStatus == "STANDBY",
+                            activeBg = Color(0xFF1F2937),
+                            activeFg = StandbyAmber,
+                            activeBorder = StandbyAmber.copy(alpha = 0.55f),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            autoPlayEnabled = false
+                            onApplyJson(VesperNative.clearLive())
                         }
 
                         StageBouncyIconButton(
@@ -484,6 +508,14 @@ private fun StagePreviewCanvas(state: VesperUiState) {
     val fittedSp = (baseSp * scaleFactor).coerceIn(8.5f, 20f)
     val lineSpacingMult = (state.lineSpacingPct / 100f).coerceIn(1.05f, 1.8f)
 
+    val customBgBitmap = remember(state.customBgPath) {
+        if (state.customBgPath.isBlank()) null
+        else runCatching {
+            val f = File(state.customBgPath)
+            if (f.exists()) BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() else null
+        }.getOrNull()
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -500,8 +532,17 @@ private fun StagePreviewCanvas(state: VesperUiState) {
                 ),
                 shape = shape
             )
-            .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
+        if (customBgBitmap != null && state.liveStatus != "BLACKOUT") {
+            Image(
+                bitmap = customBgBitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(Modifier.fillMaxSize().background(Color(0x8806090E)))
+        }
+        Box(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
         // Status pill top-left
         Row(
             modifier = Modifier
@@ -629,6 +670,7 @@ private fun StagePreviewCanvas(state: VesperUiState) {
                     else -> Text("Standby — Select a verse or song to go live", color = theme.text.copy(alpha = 0.55f), fontSize = 12.sp, textAlign = TextAlign.Center)
                 }
             }
+        }
         }
     }
 }
@@ -882,6 +924,7 @@ private fun OrganizedBibleBrowser(
     var activeChapter by remember { mutableIntStateOf(1) }
     var showChapterPicker by remember { mutableStateOf(false) }
     var showVersePicker by remember { mutableStateOf(false) }
+    var bibleBarExpanded by remember { mutableStateOf(false) }
     var selectedVerses by remember { mutableStateOf<List<VerseUi>>(emptyList()) }
 
     fun toggleVerseSelection(verse: VerseUi) {
@@ -1021,70 +1064,164 @@ private fun OrganizedBibleBrowser(
             }
         }
 
-        // Compact Multi-Select Bar OR 1-Line Preview Strip (Stage Mode)
-        if (isStageMode && selectedVerses.isNotEmpty()) {
+        // UNIFIED 1-COLLAPSIBLE BAR: Combines Preview / Go Live + Books / Chapter / Verse into one sleek collapsible header
+        val hasSelection = isStageMode && selectedVerses.isNotEmpty()
+        val hasPreview = isStageMode && !hasSelection && state.preview != null
+        val inChapterView = query.isBlank() && activeBook != null
+        if (hasSelection || hasPreview || inChapterView) {
             Spacer(Modifier.height(6.dp))
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(StageChampagneFill)
-                    .border(1.dp, StageChampagne.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("${selectedVerses.size} selected", color = StageChampagne, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    Text("Clear", color = TextSecondary, fontSize = 11.sp, modifier = Modifier.clickable { selectedVerses = emptyList() })
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "+ Service",
-                        color = TextPrimary,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(Color.White.copy(alpha = 0.08f))
-                            .clickable {
-                                val (t, s, b) = combinedSelection()
-                                onApply(VesperNative.addServiceItem("SCRIPTURE", t, s, b))
-                                selectedVerses = emptyList()
-                            }
-                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (hasSelection || hasPreview) StageChampagneFill else Color(0xCC161C27))
+                    .border(
+                        1.dp,
+                        if (hasSelection || hasPreview) StageChampagne.copy(alpha = 0.50f) else Color.White.copy(alpha = 0.14f),
+                        RoundedCornerShape(14.dp)
                     )
-                    StagePrimaryPill("Go Live") {
-                        val (t, s, b) = combinedSelection()
-                        onApply(VesperNative.publishDirect(t, s, b, "SCRIPTURE"))
-                        selectedVerses = emptyList()
-                    }
-                }
-            }
-        } else if (isStageMode) {
-            state.preview?.let { pv ->
-                Spacer(Modifier.height(6.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(StageChampagneFill)
-                        .border(1.dp, StageChampagne.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .clickable { bibleBarExpanded = !bibleBarExpanded },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(
-                        "Preview: ${pv.title}",
-                        color = StageChampagne,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.weight(1f)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    StagePrimaryPill("Go Live") { onApply(VesperNative.publishPreview()) }
+                    ) {
+                        val summaryLabel = when {
+                            hasSelection -> "${selectedVerses.size} selected"
+                            hasPreview -> "Preview: ${state.preview!!.title}"
+                            inChapterView -> "${activeBook!!.displayName(translation)} $activeChapter"
+                            else -> "Scripture Controls"
+                        }
+                        Text(
+                            summaryLabel,
+                            color = StageChampagne,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Icon(
+                            if (bibleBarExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                            contentDescription = "Toggle Controls",
+                            tint = StageChampagne,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    if (hasSelection) {
+                        StagePrimaryPill("Go Live") {
+                            val (t, s, b) = combinedSelection()
+                            onApply(VesperNative.publishDirect(t, s, b, "SCRIPTURE"))
+                            selectedVerses = emptyList()
+                        }
+                    } else if (hasPreview) {
+                        StagePrimaryPill("Go Live") { onApply(VesperNative.publishPreview()) }
+                    }
+                }
+
+                AnimatedVisibility(visible = bibleBarExpanded, enter = expandVertically(), exit = shrinkVertically()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (hasSelection) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "+ Service",
+                                    color = TextPrimary,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color.White.copy(alpha = 0.08f))
+                                        .clickable {
+                                            val (t, s, b) = combinedSelection()
+                                            onApply(VesperNative.addServiceItem("SCRIPTURE", t, s, b))
+                                            selectedVerses = emptyList()
+                                        }
+                                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                                )
+                                Text(
+                                    "Clear Selection",
+                                    color = TextSecondary,
+                                    fontSize = 11.5.sp,
+                                    modifier = Modifier.clickable { selectedVerses = emptyList() }
+                                )
+                            }
+                        }
+                        if (inChapterView) {
+                            val book = activeBook!!
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color(0xCC161C27))
+                                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
+                                        .clickable {
+                                            activeBook = null
+                                            showChapterPicker = false
+                                            showVersePicker = false
+                                            bibleBarExpanded = false
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Books", tint = TextPrimary, modifier = Modifier.size(13.dp))
+                                    Text("Books", color = TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(if (showChapterPicker) StageChampagneFill else Color(0xCC161C27))
+                                            .border(1.dp, if (showChapterPicker) StageChampagne else Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
+                                            .clickable {
+                                                showChapterPicker = !showChapterPicker
+                                                if (showChapterPicker) showVersePicker = false
+                                            }
+                                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Text("${book.displayName(translation)} $activeChapter", color = StageChampagne, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                        Icon(if (showChapterPicker) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, contentDescription = "Chapters", tint = StageChampagne, modifier = Modifier.size(14.dp))
+                                    }
+                                    if (verses.isNotEmpty()) {
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .background(if (showVersePicker) StageChampagneFill else Color(0xCC161C27))
+                                                .border(1.dp, if (showVersePicker) StageChampagne else Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
+                                                .clickable {
+                                                    showVersePicker = !showVersePicker
+                                                    if (showVersePicker) showChapterPicker = false
+                                                }
+                                                .padding(horizontal = 9.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Text("Verse (${verses.size})", color = TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                                            Icon(if (showVersePicker) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, contentDescription = "Verses", tint = TextSecondary, modifier = Modifier.size(14.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1179,69 +1316,7 @@ private fun OrganizedBibleBrowser(
             // MODE 2: Active Chapter View (with Collapsible Chapter & Verse Jump Pickers) OR Search Results
             if (query.isBlank() && activeBook != null) {
                 val book = activeBook!!
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(Color(0xCC161C27))
-                            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
-                            .clickable {
-                                activeBook = null
-                                showChapterPicker = false
-                                showVersePicker = false
-                            }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Books", tint = TextPrimary, modifier = Modifier.size(14.dp))
-                        Text("Books", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        // Collapsible Chapter Picker Pill
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(if (showChapterPicker) StageChampagneFill else Color(0xCC161C27))
-                                .border(1.dp, if (showChapterPicker) StageChampagne else Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
-                                .clickable {
-                                    showChapterPicker = !showChapterPicker
-                                    if (showChapterPicker) showVersePicker = false
-                                }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Text("${book.displayName(translation)} $activeChapter", color = StageChampagne, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                            Icon(if (showChapterPicker) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, contentDescription = "Chapters", tint = StageChampagne, modifier = Modifier.size(15.dp))
-                        }
-
-                        // Collapsible Verse Jump Pill
-                        if (verses.isNotEmpty()) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(if (showVersePicker) StageChampagneFill else Color(0xCC161C27))
-                                    .border(1.dp, if (showVersePicker) StageChampagne else Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
-                                    .clickable {
-                                        showVersePicker = !showVersePicker
-                                        if (showVersePicker) showChapterPicker = false
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Text("Verse (${verses.size})", color = TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
-                                Icon(if (showVersePicker) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, contentDescription = "Verses", tint = TextSecondary, modifier = Modifier.size(15.dp))
-                            }
-                        }
-                    }
-                }
 
                 // Collapsible Chapter Grid
                 AnimatedVisibility(visible = showChapterPicker, enter = expandVertically(), exit = shrinkVertically()) {
@@ -1472,6 +1547,8 @@ private fun SongsOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
     var title by remember { mutableStateOf("") }
     var author by remember { mutableStateOf("") }
     var body by remember { mutableStateOf("") }
+    var viewingHymn by remember { mutableStateOf<HymnUi?>(null) }
+    var editingHymn by remember { mutableStateOf<HymnUi?>(null) }
 
     var onlineQuery by remember { mutableStateOf("") }
     var onlineLoading by remember { mutableStateOf(false) }
@@ -1598,15 +1675,25 @@ private fun SongsOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
             Spacer(Modifier.height(8.dp))
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 14.dp)) {
                 items(filteredHymns, key = { it.id }) { hymn ->
-                    Surface(shape = RoundedCornerShape(16.dp), color = StageSmokedCard, border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)), modifier = Modifier.fillMaxWidth()) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = StageSmokedCard,
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+                        modifier = Modifier.fillMaxWidth().clickable { viewingHymn = hymn }
+                    ) {
                         Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text(hymn.title, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
                                     Text(hymn.author.ifBlank { "Classic Hymnal" }, color = TextSecondary, fontSize = 11.5.sp)
                                 }
-                                IconButton(onClick = { onApply(VesperNative.removeHymn(hymn.id)) }) {
-                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Remove", tint = TextTertiary, modifier = Modifier.size(18.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(onClick = { editingHymn = hymn }) {
+                                        Icon(Icons.Default.Edit, contentDescription = "Edit Lyrics", tint = StageChampagne, modifier = Modifier.size(17.dp))
+                                    }
+                                    IconButton(onClick = { onApply(VesperNative.removeHymn(hymn.id)) }) {
+                                        Icon(Icons.Default.DeleteOutline, contentDescription = "Remove", tint = TextTertiary, modifier = Modifier.size(18.dp))
+                                    }
                                 }
                             }
                             Text(
@@ -1654,6 +1741,8 @@ private fun SongsOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
                             value = onlineQuery,
                             onValueChange = { onlineQuery = it },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { if (!onlineLoading) runOnlineSearch() }),
                             textStyle = TextStyle(color = TextPrimary, fontSize = 13.5.sp),
                             cursorBrush = SolidColor(StageChampagne),
                             modifier = Modifier.fillMaxWidth()
@@ -1763,6 +1852,86 @@ private fun SongsOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
             }
         }
     }
+    viewingHymn?.let { hymn ->
+        AlertDialog(
+            onDismissRequest = { viewingHymn = null },
+            containerColor = SlateCard,
+            title = {
+                Column {
+                    Text(hymn.title, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    Text(hymn.author.ifBlank { "Classic Hymnal" }, color = StageChampagne, fontSize = 12.sp)
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        hymn.body,
+                        color = TextPrimary,
+                        fontFamily = FontFamily.Serif,
+                        fontSize = 15.5.sp,
+                        lineHeight = 24.sp
+                    )
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(onClick = {
+                        editingHymn = hymn
+                        viewingHymn = null
+                    }) { Text("Edit Lyrics", color = StageChampagne) }
+                    StagePrimaryPill("Show Live") {
+                        onApply(VesperNative.publishDirect(hymn.title, hymn.author, hymn.body, "HYMN"))
+                        viewingHymn = null
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewingHymn = null }) { Text("Close") }
+            }
+        )
+    }
+
+    editingHymn?.let { hymn ->
+        var editTitle by remember(hymn.id) { mutableStateOf(hymn.title) }
+        var editAuthor by remember(hymn.id) { mutableStateOf(hymn.author) }
+        var editBody by remember(hymn.id) { mutableStateOf(hymn.body) }
+        AlertDialog(
+            onDismissRequest = { editingHymn = null },
+            containerColor = SlateCard,
+            title = { Text("Edit Song Lyrics", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 17.sp) },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(value = editTitle, onValueChange = { editTitle = it }, label = { Text("Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = editAuthor, onValueChange = { editAuthor = it }, label = { Text("Author / Artist") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = editBody,
+                        onValueChange = { editBody = it },
+                        label = { Text("Lyrics (blank line = new slide)") },
+                        minLines = 8,
+                        maxLines = 14,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                StagePrimaryPill("Save") {
+                    if (editTitle.isNotBlank() && editBody.isNotBlank()) {
+                        onApply(VesperNative.upsertHymn(hymn.id, editTitle.trim(), editAuthor.trim(), editBody.trim()))
+                        editingHymn = null
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingHymn = null }) { Text("Cancel") }
+            }
+        )
+    }
 }
 
 @Composable
@@ -1803,7 +1972,51 @@ private fun ServiceOperatorTab(state: VesperUiState, onApply: (String) -> Unit) 
 
 @Composable
 private fun ThemesOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
+    val context = LocalContext.current
+    val bgPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            runCatching {
+                val dest = File(context.filesDir, "custom_stage_bg_${System.currentTimeMillis()}.jpg")
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    dest.outputStream().use { output -> input.copyTo(output) }
+                }
+                if (dest.exists() && dest.length() > 0L) {
+                    onApply(VesperNative.setCustomBgPath(dest.absolutePath))
+                }
+            }
+        }
+    }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 14.dp)) {
+        item {
+            GlassSurface(shape = RoundedCornerShape(18.dp), tint = StageSmokedCard, accentBorder = StageChampagne, borderAlpha = 0.25f, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Custom Stage Background", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text(
+                                if (state.customBgPath.isNotBlank()) "Custom image active on Stage, HDMI & LAN" else "Use a photo from your device behind slides",
+                                color = TextSecondary,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                        if (state.customBgPath.isNotBlank()) {
+                            Icon(Icons.Default.Image, contentDescription = null, tint = StageChampagne, modifier = Modifier.size(20.dp))
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        StagePrimaryPill(if (state.customBgPath.isNotBlank()) "Change Image" else "Choose Image") {
+                            bgPicker.launch("image/*")
+                        }
+                        if (state.customBgPath.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = { onApply(VesperNative.setCustomBgPath("")) },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            ) { Text("Clear Background", fontSize = 12.sp) }
+                        }
+                    }
+                }
+            }
+        }
         item {
             GlassSurface(shape = RoundedCornerShape(18.dp), tint = StageSmokedCard, accentBorder = StageChampagne, borderAlpha = 0.22f, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1971,9 +2184,9 @@ fun VesperLibraryScreen(
     onBackHome: () -> Unit,
     onOpenWorshipPresent: () -> Unit
 ) {
-    var tab by remember { mutableIntStateOf(0) } // 0=Songs, 1=Bible
+    var tab by remember { mutableIntStateOf(0) } // 0=Worship Songs, 1=ChoirSync, 2=Bible
 
-    VesperAmbientBackground(accent = WorshipGold) {
+    VesperAmbientBackground(accent = if (tab == 1) ChoirCobalt else WorshipGold) {
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
@@ -1999,16 +2212,16 @@ fun VesperLibraryScreen(
                             Spacer(Modifier.width(8.dp))
                             Column {
                                 Text("Library", color = Color(0xFFF8FAFC), fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                                Text("400+ Hymns & 66-Book Offline Bible", color = StageChampagne, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                                Text("Worship Songs · ChoirSync Audio · Offline Bible", color = StageChampagne, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
                             }
                         }
                         StagePrimaryPill("Stage") { onOpenWorshipPresent() }
                     }
 
                     VesperSegmentedToggle(
-                        options = listOf("Songs (${state.hymns.size})", "Bible"),
+                        options = listOf("Worship (${state.hymns.size})", "ChoirSync (${state.choirSongs.size})", "Bible"),
                         selectedIndex = tab,
-                        accent = StageChampagne,
+                        accent = if (tab == 1) ChoirCobalt else StageChampagne,
                         onSelect = { tab = it }
                     )
                 }
@@ -2020,10 +2233,10 @@ fun VesperLibraryScreen(
                     .padding(padding)
                     .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
-                if (tab == 0) {
-                    SongsOperatorTab(state, onApplyJson)
-                } else {
-                    OrganizedBibleBrowser(
+                when (tab) {
+                    0 -> SongsOperatorTab(state, onApplyJson)
+                    1 -> ChoirSyncLibraryTab(state, onApplyJson)
+                    else -> OrganizedBibleBrowser(
                         state = state,
                         onApply = onApplyJson,
                         isStageMode = false
@@ -2031,5 +2244,177 @@ fun VesperLibraryScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ChoirSyncLibraryTab(state: VesperUiState, onApply: (String) -> Unit) {
+    var search by remember { mutableStateOf("") }
+    var playingTrackId by remember { mutableStateOf<String?>(null) }
+    var editingChoirSong by remember { mutableStateOf<ChoirSongUi?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (playingTrackId != null) {
+                VesperAudioManager.stop()
+                playingTrackId = null
+            }
+        }
+    }
+
+    val filtered = remember(state.choirSongs, search) {
+        val q = search.trim()
+        if (q.isEmpty()) state.choirSongs
+        else state.choirSongs.filter { s ->
+            s.title.contains(q, ignoreCase = true) ||
+                s.lyrics.contains(q, ignoreCase = true) ||
+                s.tracks.any { it.role.contains(q, ignoreCase = true) || it.label.contains(q, ignoreCase = true) }
+        }
+    }
+
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(40.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0xD9111620))
+                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Default.Search, contentDescription = null, tint = ChoirCobalt, modifier = Modifier.size(17.dp))
+            Spacer(Modifier.width(8.dp))
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                if (search.isEmpty()) {
+                    Text("Search ChoirSync audio & lyrics...", color = TextTertiary, fontSize = 13.sp)
+                }
+                BasicTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    singleLine = true,
+                    textStyle = TextStyle(color = TextPrimary, fontSize = 13.5.sp),
+                    cursorBrush = SolidColor(ChoirCobalt),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            if (search.isNotEmpty()) {
+                Icon(Icons.Default.Close, contentDescription = "Clear", tint = TextSecondary, modifier = Modifier.size(16.dp).clickable { search = "" })
+            }
+        }
+
+        if (filtered.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    "No ChoirSync rehearsal songs yet. Add songs & vocal tracks inside ChoirSync Host Session.",
+                    color = TextSecondary,
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(24.dp)
+                )
+            }
+        } else {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 14.dp)) {
+                items(filtered, key = { it.id }) { song ->
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xCC111722),
+                        border = BorderStroke(1.dp, ChoirCobalt.copy(alpha = 0.25f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(song.title, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                                    Text(
+                                        "${song.keySignature} · ${song.bpm} BPM · ${song.tracks.size} audio parts",
+                                        color = TextSecondary,
+                                        fontSize = 11.5.sp
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { editingChoirSong = song },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    border = BorderStroke(1.dp, ChoirCobalt.copy(alpha = 0.55f))
+                                ) {
+                                    Icon(Icons.Default.Lyrics, contentDescription = null, tint = ChoirCobalt, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (song.lyrics.isNotBlank()) "Lyrics" else "+ Lyrics", fontSize = 11.5.sp, color = TextPrimary)
+                                }
+                            }
+                            if (song.tracks.isEmpty()) {
+                                Text("No audio parts attached yet", color = TextTertiary, fontSize = 12.sp)
+                            } else {
+                                song.tracks.forEach { track ->
+                                    val isPlayingThis = playingTrackId == track.id
+                                    Surface(shape = RoundedCornerShape(10.dp), color = SlateElevated, modifier = Modifier.fillMaxWidth()) {
+                                        Row(
+                                            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                                                Box(Modifier.clip(RoundedCornerShape(5.dp)).background(ChoirCobalt.copy(alpha = 0.2f)).padding(horizontal = 7.dp, vertical = 2.dp)) {
+                                                    Text(track.role, color = ChoirCobalt, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                                }
+                                                Text(track.label, color = TextPrimary, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    if (isPlayingThis) {
+                                                        VesperAudioManager.stop()
+                                                        playingTrackId = null
+                                                    } else {
+                                                        val ok = VesperAudioManager.playTrack(track.localPath) {
+                                                            playingTrackId = null
+                                                        }
+                                                        playingTrackId = if (ok) track.id else null
+                                                    }
+                                                },
+                                                modifier = Modifier.size(32.dp)
+                                            ) {
+                                                Icon(
+                                                    if (isPlayingThis) Icons.Default.Stop else Icons.Default.PlayArrow,
+                                                    contentDescription = if (isPlayingThis) "Stop" else "Play",
+                                                    tint = if (isPlayingThis) StandbyAmber else ChoirCobalt
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    editingChoirSong?.let { song ->
+        var text by remember(song.id) { mutableStateOf(song.lyrics) }
+        AlertDialog(
+            onDismissRequest = { editingChoirSong = null },
+            containerColor = SlateCard,
+            title = { Text("ChoirSync Lyrics • ${song.title}", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp) },
+            text = {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    label = { Text("Lyrics (supports [mm:ss.xx] LRC)") },
+                    minLines = 8,
+                    maxLines = 14,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onApply(VesperNative.setChoirSongLyrics(song.id, text.trim()))
+                    editingChoirSong = null
+                }) { Text("Save Lyrics") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingChoirSong = null }) { Text("Close") }
+            }
+        )
     }
 }
