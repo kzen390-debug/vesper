@@ -134,7 +134,7 @@ object OnlineSongsClient {
                 .joinToString("\n\n")
         }
         val lines = clean.lines().map { it.trim() }.filter { it.isNotEmpty() }
-        val sectionRegex = Regex("^(\[?(verse|chorus|pre-chorus|bridge|outro|intro|tag|refrain|hook|interlude).*?\]?):?$", RegexOption.IGNORE_CASE)
+        val sectionRegex = Regex("""^(\[?(verse|chorus|pre-chorus|bridge|outro|intro|tag|refrain|hook|interlude).*?\]?):?$""", RegexOption.IGNORE_CASE)
         val out = mutableListOf<String>()
         val cur = mutableListOf<String>()
         for (ln in lines) {
