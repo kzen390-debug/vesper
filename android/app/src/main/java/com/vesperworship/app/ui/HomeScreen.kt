@@ -74,6 +74,7 @@ fun VesperHomeScreen(
     downloadProgress: Float?,
     onOpenChoirSync: (String) -> Unit,
     onOpenWorshipPresent: (Int) -> Unit,
+    onOpenLibrary: () -> Unit = { onOpenWorshipPresent(1) },
     onCheckUpdate: () -> Unit,
     onDownloadUpdate: (ReleaseInfo) -> Unit
 ) {
@@ -314,7 +315,7 @@ fun VesperHomeScreen(
                 hasUpdate = hasUpdate,
                 onLibrary = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onOpenWorshipPresent(1)
+                    onOpenLibrary()
                 },
                 onDisplay = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)

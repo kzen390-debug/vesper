@@ -48,6 +48,7 @@ import com.vesperworship.app.presentation.VesperProjector
 import com.vesperworship.app.ui.ChoirSyncScreen
 import com.vesperworship.app.ui.VesperEmblem
 import com.vesperworship.app.ui.VesperHomeScreen
+import com.vesperworship.app.ui.VesperLibraryScreen
 import com.vesperworship.app.ui.WorshipPresentScreen
 import com.vesperworship.app.ui.theme.ChoirCobalt
 import com.vesperworship.app.ui.theme.ObsidianCanvas
@@ -62,7 +63,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-enum class VesperRoute { HOME, CHOIR_HOST, CHOIR_SINGER, WORSHIP_PRESENT }
+enum class VesperRoute { HOME, CHOIR_HOST, CHOIR_SINGER, WORSHIP_PRESENT, LIBRARY }
 
 class MainActivity : ComponentActivity() {
     private var projector: VesperProjector? = null
@@ -220,6 +221,7 @@ private fun VesperAppShell(
                         worshipInitialTab = tab
                         route = VesperRoute.WORSHIP_PRESENT
                     },
+                    onOpenLibrary = { route = VesperRoute.LIBRARY },
                     onCheckUpdate = {
                         scope.launch {
                             updateStatus = "Checking GitHub Releases..."
@@ -268,6 +270,16 @@ private fun VesperAppShell(
                     onApplyJson = ::applyJson,
                     onBackHome = { route = VesperRoute.HOME },
                     initialTab = worshipInitialTab
+                )
+
+                VesperRoute.LIBRARY -> VesperLibraryScreen(
+                    state = uiState,
+                    onApplyJson = ::applyJson,
+                    onBackHome = { route = VesperRoute.HOME },
+                    onOpenWorshipPresent = {
+                        worshipInitialTab = 0
+                        route = VesperRoute.WORSHIP_PRESENT
+                    }
                 )
             }
             }

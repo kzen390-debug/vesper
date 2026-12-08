@@ -260,8 +260,8 @@ object ChoirSyncListenerClient {
                     activeSongTitle = j.optString("active_song_title", "No Song"),
                     isPlaying = j.optBoolean("is_playing", false),
                     startAtHostMs = j.optLong("start_at_host_ms", 0L),
-                    positionMs = j.optLong("position_ms", 0L),
-                    startPositionMs = j.optLong("start_position_ms", 0L),
+                    positionMs = j.optLong("start_position_ms", j.optLong("position_ms", 0L)),
+                    startPositionMs = j.optLong("start_position_ms", j.optLong("position_ms", 0L)),
                     assignedRole = assigned,
                     activeTracks = tracks
                 )
