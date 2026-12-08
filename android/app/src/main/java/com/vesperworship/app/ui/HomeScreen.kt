@@ -168,14 +168,7 @@ fun VesperHomeScreen(
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CircularGlassIconButton(
-                            icon = Icons.Default.QrCode2,
-                            contentDescription = "Share Vesper Offline"
-                        ) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            activeModal = "share"
-                        }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         CircularGlassIconButton(
                             icon = Icons.Default.NotificationsNone,
                             contentDescription = "Announcements",
@@ -194,16 +187,6 @@ fun VesperHomeScreen(
                         }
                     }
                 }
-
-                // 2. Live Quick-Resume Strip
-                ContinueRehearsalStrip(
-                    songTitle = latestSongTitle,
-                    isPlaying = state.choirSession.isPlaying,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onOpenChoirSync("HOST")
-                    }
-                )
 
                 // 3. Smoked-Glass Hero Card 1: ChoirSync
                 SmokedStudioHeroCard(
@@ -374,12 +357,8 @@ fun VesperHomeScreen(
                         lineHeight = 19.sp
                     )
                     HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
-                    SettingsActionRow(Icons.Default.QrCode2, "Share Offline via QR / Wi-Fi") {
+                    SettingsActionRow(Icons.Default.QrCode2, "Share Vesper (Offline QR & Nearby)") {
                         activeModal = "share"
-                    }
-                    SettingsActionRow(Icons.Default.Share, "Share via Nearby / Bluetooth") {
-                        activeModal = null
-                        shareInstalledApk(context)
                     }
                     SettingsActionRow(Icons.AutoMirrored.Filled.HelpOutline, "Quick Guide") {
                         activeModal = "help"

@@ -545,7 +545,28 @@ private fun StagePrimaryPill(
 private fun BibleOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
     var query by remember { mutableStateOf("") }
     var translation by remember { mutableStateOf("ALL") }
+    var selectedVerses by remember { mutableStateOf<List<VerseUi>>(emptyList()) }
     val results = remember(query, translation) { parseVerses(VesperNative.searchScripture(query, translation)) }
+
+    fun toggleVerseSelection(verse: VerseUi) {
+        selectedVerses = if (selectedVerses.any { it.id == verse.id }) {
+            selectedVerses.filterNot { it.id == verse.id }
+        } else {
+            selectedVerses + verse
+        }
+    }
+
+    fun combinedSelection(): Triple<String, String, String> {
+        val list = selectedVerses
+        val title = if (list.size == 1) {
+            list.first().reference
+        } else {
+            "${list.first().reference} + ${list.size - 1} more"
+        }
+        val subtitle = list.map { it.translation }.distinct().joinToString(" · ")
+        val body = list.joinToString("\n\n") { "${it.reference}\n${it.text}" }
+        return Triple(title, subtitle, body)
+    }
 
     Column(Modifier.fillMaxSize()) {
         OutlinedTextField(
@@ -566,44 +587,115 @@ private fun BibleOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
                 VesperPillChip(label = tr, selected = translation == tr, accent = StageChampagne) { translation = tr }
             }
         }
-        state.preview?.let { pv ->
+
+        if (selectedVerses.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
             GlassSurface(
                 shape = RoundedCornerShape(16.dp),
                 tint = StageChampagneFill,
                 accentBorder = StageChampagne,
-                borderAlpha = 0.45f,
+                borderAlpha = 0.55f,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("PRIVATE PREVIEW • ${pv.title}", color = StageChampagne, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
-                        Text(pv.pages.firstOrNull().orEmpty(), color = TextPrimary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${selectedVerses.size} VERSE${if (selectedVerses.size > 1) "S" else ""} SELECTED",
+                            color = StageChampagne,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp
+                        )
+                        Text(
+                            "Clear",
+                            color = TextSecondary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.clickable { selectedVerses = emptyList() }
+                        )
                     }
-                    Spacer(Modifier.width(8.dp))
-                    StagePrimaryPill("Show Live") { onApply(VesperNative.publishPreview()) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            onClick = {
+                                val (t, s, b) = combinedSelection()
+                                onApply(VesperNative.setPreview(t, s, b, "SCRIPTURE"))
+                                selectedVerses = emptyList()
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(50)
+                        ) { Text("Preview", fontSize = 11.5.sp, color = TextPrimary) }
+                        OutlinedButton(
+                            onClick = {
+                                val (t, s, b) = combinedSelection()
+                                onApply(VesperNative.addServiceItem("SCRIPTURE", t, s, b))
+                                selectedVerses = emptyList()
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(50)
+                        ) { Text("+ Service", fontSize = 11.5.sp, color = TextPrimary) }
+                        StagePrimaryPill("Show Live", modifier = Modifier.weight(1f)) {
+                            val (t, s, b) = combinedSelection()
+                            onApply(VesperNative.publishDirect(t, s, b, "SCRIPTURE"))
+                            selectedVerses = emptyList()
+                        }
+                    }
+                }
+            }
+        } else {
+            state.preview?.let { pv ->
+                Spacer(Modifier.height(8.dp))
+                GlassSurface(
+                    shape = RoundedCornerShape(16.dp),
+                    tint = StageChampagneFill,
+                    accentBorder = StageChampagne,
+                    borderAlpha = 0.45f,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("PRIVATE PREVIEW • ${pv.title}", color = StageChampagne, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
+                            Text(pv.pages.firstOrNull().orEmpty(), color = TextPrimary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        StagePrimaryPill("Show Live") { onApply(VesperNative.publishPreview()) }
+                    }
                 }
             }
         }
+
         Spacer(Modifier.height(8.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 14.dp)) {
             items(results, key = { it.id }) { verse ->
+                val selIdx = selectedVerses.indexOfFirst { it.id == verse.id }
+                val isSelected = selIdx >= 0
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = StageSmokedCard,
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
-                    modifier = Modifier.fillMaxWidth().clickable {
-                        onApply(VesperNative.setPreview(verse.reference, verse.translation, verse.text, "SCRIPTURE"))
-                    }
+                    color = if (isSelected) Color(0xE6221B11) else StageSmokedCard,
+                    border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, if (isSelected) StageChampagne else Color.White.copy(alpha = 0.10f)),
+                    modifier = Modifier.fillMaxWidth().clickable { toggleVerseSelection(verse) }
                 ) {
                     Column(Modifier.padding(13.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("${verse.reference}  ·  ${verse.translation}", color = StageChampagne, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isSelected) StageChampagne else Color.White.copy(alpha = 0.08f))
+                                        .border(1.dp, if (isSelected) StageChampagne else Color.White.copy(alpha = 0.22f), CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (isSelected) {
+                                        Text("${selIdx + 1}", color = StageObsidian, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                Text("${verse.reference}  ·  ${verse.translation}", color = StageChampagne, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                                 TextButton(onClick = { onApply(VesperNative.addServiceItem("SCRIPTURE", verse.reference, verse.translation, verse.text)) }) {
                                     Text("+ Service", fontSize = 11.sp, color = TextSecondary)
                                 }
@@ -612,6 +704,7 @@ private fun BibleOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
                                 }
                             }
                         }
+                        Spacer(Modifier.height(2.dp))
                         Text(verse.text, color = TextPrimary, fontSize = 13.sp, lineHeight = 19.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     }
                 }

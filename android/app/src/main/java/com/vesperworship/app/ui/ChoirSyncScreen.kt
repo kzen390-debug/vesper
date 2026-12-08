@@ -1,11 +1,17 @@
 package com.vesperworship.app.ui
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -72,6 +78,10 @@ fun ChoirSyncScreen(
 
     // Host state
     var hostTab by remember { mutableIntStateOf(0) }
+    var songSearchQuery by remember { mutableStateOf("") }
+    var showSongSearch by remember { mutableStateOf(false) }
+    var focusedSongId by remember { mutableStateOf<String?>(null) }
+    var controllerExpanded by remember { mutableStateOf(true) }
     var hostMonitorRole by remember { mutableStateOf("Full Mix") }
     var hostSyncPlaying by remember { mutableStateOf(false) }
     var hostPaused by remember { mutableStateOf(false) }
@@ -86,8 +96,15 @@ fun ChoirSyncScreen(
     var trackTargetSong by remember { mutableStateOf<ChoirSongUi?>(null) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
 
-    // Singer state
-    val memberId = remember { "singer-${Build.MODEL.replace(" ", "").take(10)}-${(1000..9999).random()}" }
+    // Stable persisted Singer memberId so reconnecting never creates duplicate members on Host
+    val memberId = remember {
+        val prefs = context.getSharedPreferences("vesper_choirsync", Context.MODE_PRIVATE)
+        prefs.getString("stable_member_id", null) ?: run {
+            val generated = "singer-${Build.MODEL.replace(" ", "").take(10)}-${(1000..9999).random()}"
+            prefs.edit().putString("stable_member_id", generated).apply()
+            generated
+        }
+    }
     var singerName by remember { mutableStateOf(Build.MODEL ?: "Singer") }
     var preferredRole by remember { mutableStateOf("Soprano") }
     var manualHostIp by remember { mutableStateOf("") }
@@ -108,19 +125,30 @@ fun ChoirSyncScreen(
     var listenerPlaying by remember { mutableStateOf(false) }
     var listenerReadiness by remember { mutableStateOf("Assigned") }
 
-    // Combined UDP + LAN Subnet scan helper for Singers
+    // FIX: Always keep Rust active_song_id/title synced with an actual song in state.choirSongs
+    // so singers never see stale "Doxology" when your library has a different active song!
+    LaunchedEffect(isHostScreen, state.choirSongs, state.choirSession.activeSongId) {
+        if (!isHostScreen) return@LaunchedEffect
+        val songs = state.choirSongs
+        if (songs.isNotEmpty() && songs.none { it.id == state.choirSession.activeSongId }) {
+            val first = songs.first()
+            onApplyJson(VesperNative.setHostActiveSong(first.id, first.title))
+        }
+    }
+
+    // Combined fast LAN Subnet + UDP scan helper for Singers
     suspend fun runEnhancedWifiScan(silent: Boolean = false) {
         if (isScanningWifi) return
         isScanningWifi = true
         if (!silent) statusBanner = "Scanning Wi-Fi & Hotspot for ChoirSync Host..."
         try {
+            val httpHosts = ChoirSyncListenerClient.scanLanSubnetForHosts(18765)
+            subnetHosts = httpHosts
             val udpJson = ChoirSyncListenerClient.withMulticastLock(context) {
                 withContext(Dispatchers.IO) { VesperNative.scanChoirHosts() }
             }
             onApplyJson(udpJson)
             val udpHosts = parseState(udpJson).choirSession.discoveredHosts
-            val httpHosts = ChoirSyncListenerClient.scanLanSubnetForHosts(18765)
-            subnetHosts = httpHosts
             val totalFound = (udpHosts + httpHosts).distinctBy { it.hostIp }.size
             if (!silent || totalFound > 0) {
                 statusBanner = if (totalFound > 0) {
@@ -149,15 +177,15 @@ fun ChoirSyncScreen(
         }
     }
 
-    // Periodic clock re-sync every 15s while Singer is connected so drift never accumulates
+    // Immediate background clock sync on connect + periodic 15s refresh (non-blocking connect!)
     LaunchedEffect(connectedHostIp, connectedHostPort) {
         val ip = connectedHostIp ?: return@LaunchedEffect
         while (connectedHostIp == ip) {
-            delay(15_000)
             ChoirSyncListenerClient.measureClockOffset(ip, connectedHostPort).onSuccess { res ->
                 clockSync = res
                 rttMs = res.rttMs
             }
+            delay(15_000)
         }
     }
 
@@ -192,7 +220,6 @@ fun ChoirSyncScreen(
                                         cachedTrackPath = path
                                         listenerReadiness = "Ready"
                                         ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, "Ready")
-                                        // Mid-song reassignment: prewarm & rejoin at next 2000ms bar boundary
                                         if (snap.isPlaying && roleChanged && listenerPlaying && snap.startAtHostMs > 0L) {
                                             val barMs = 2000L
                                             val hostNow = clockSync?.estimateHostNowMs() ?: System.currentTimeMillis()
@@ -232,7 +259,6 @@ fun ChoirSyncScreen(
                             lastScheduledStartMs = snap.startAtHostMs
                             val waitBeforePrepare = (snap.startAtHostMs - hostNowMs) + calMs
                             if (waitBeforePrepare > 120L) {
-                                // Prewarm MediaPlayer ahead of start timestamp for <10ms launch precision
                                 val prewarmed = withContext(Dispatchers.IO) {
                                     VesperAudioManager.prewarmTrack(path, startPosMs = snap.positionMs.toInt()) {
                                         listenerPlaying = false
@@ -255,7 +281,6 @@ fun ChoirSyncScreen(
                                     }
                                 }
                             } else {
-                                // Late join or immediate host seek: jump directly to current host position
                                 val elapsedAfterStart = (hostNowMs - snap.startAtHostMs - calMs).coerceAtLeast(0L)
                                 val targetStartMs = (snap.positionMs + elapsedAfterStart).toInt()
                                 val ok = VesperAudioManager.playTrack(path, startPosMs = targetStartMs) { listenerPlaying = false }
@@ -268,10 +293,9 @@ fun ChoirSyncScreen(
                             }
                         }
                     } else if (snap.isPlaying && listenerPlaying && snap.startAtHostMs > 0L && VesperAudioManager.isPlaying()) {
-                        // Continuous phase-lock drift correction
                         val expectedPosMs = (snap.positionMs + (hostNowMs - snap.startAtHostMs) - calMs).coerceAtLeast(0L)
                         val actualPosMs = VesperAudioManager.currentPositionMs().toLong()
-                        val driftMs = expectedPosMs - actualPosMs // positive = singer is behind host
+                        val driftMs = expectedPosMs - actualPosMs
                         lastDriftMs = driftMs
                         val dur = VesperAudioManager.durationMs().toLong()
                         if (dur > 0 && expectedPosMs < dur - 250L) {
@@ -372,23 +396,41 @@ fun ChoirSyncScreen(
                     }
 
                     if (isHostScreen) {
-                        if (isHosting) {
-                            Row(
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (isHosting) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color(0xCC132238))
+                                        .border(1.dp, ChoirCobalt.copy(alpha = 0.45f), RoundedCornerShape(50))
+                                        .clickable {
+                                            clipboard.setText(AnnotatedString(lanIp))
+                                            statusBanner = "Copied Host IP ($lanIp)"
+                                        }
+                                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    VesperLivePulseDot(active = true, activeColor = ChoirCobalt, idleColor = TextTertiary, size = 6.dp)
+                                    Text(lanIp, color = Color(0xFF93C5FD), fontFamily = FontFamily.Monospace, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    showSongSearch = !showSongSearch
+                                    if (!showSongSearch) songSearchQuery = ""
+                                },
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(Color(0xCC132238))
-                                    .border(1.dp, ChoirCobalt.copy(alpha = 0.45f), RoundedCornerShape(50))
-                                    .clickable {
-                                        clipboard.setText(AnnotatedString(lanIp))
-                                        statusBanner = "Copied Host IP ($lanIp) to clipboard"
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(if (showSongSearch) ChoirCobalt.copy(alpha = 0.22f) else Color(0xCC161C27))
                             ) {
-                                VesperLivePulseDot(active = true, activeColor = ChoirCobalt, idleColor = TextTertiary, size = 6.dp)
-                                Text(lanIp, color = Color(0xFF93C5FD), fontFamily = FontFamily.Monospace, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy IP", tint = Color(0xFF93C5FD), modifier = Modifier.size(12.dp))
+                                Icon(
+                                    if (showSongSearch) Icons.Default.Close else Icons.Default.Search,
+                                    contentDescription = "Search Songs",
+                                    tint = if (showSongSearch) ChoirCobalt else TextPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
                     } else if (connectedHostIp == null) {
@@ -425,12 +467,27 @@ fun ChoirSyncScreen(
             val allReady = members.isEmpty() || readyCount == members.size
             val leadTimeMs = if (state.choirSession.freshTrackDistributed) 2500L else 1200L
 
+            val displayedSongs = remember(state.choirSongs, songSearchQuery, focusedSongId) {
+                val base = if (focusedSongId != null) {
+                    state.choirSongs.filter { it.id == focusedSongId }
+                } else {
+                    state.choirSongs
+                }
+                if (songSearchQuery.isBlank()) base else base.filter {
+                    it.title.contains(songSearchQuery, ignoreCase = true) ||
+                        it.keySignature.contains(songSearchQuery, ignoreCase = true)
+                }
+            }
+
             fun triggerHostSync(song: ChoirSongUi) {
                 val track = song.tracks.firstOrNull { it.role.equals(hostMonitorRole, ignoreCase = true) }
                     ?: song.tracks.firstOrNull()
                 if (track == null) {
                     statusBanner = "Add at least one audio track to ${song.title} first."
                     return
+                }
+                if (state.choirSession.activeSongId != song.id) {
+                    onApplyJson(VesperNative.setHostActiveSong(song.id, song.title))
                 }
                 if (!isHosting) {
                     onApplyJson(VesperNative.setChoirSessionMode("HOST", "Vesper Choir Host"))
@@ -439,7 +496,7 @@ fun ChoirSyncScreen(
                 onApplyJson(VesperNative.setHostPlayback(true, startAt, 0L))
                 isLocalPreview = false
                 hostPaused = false
-                statusBanner = "Prewarming & syncing in ${leadTimeMs / 1000.0}s (${track.role})..."
+                statusBanner = "Syncing ${song.title} (${track.role})..."
                 scope.launch {
                     val prewarmed = withContext(Dispatchers.IO) {
                         VesperAudioManager.prewarmTrack(track.localPath, startPosMs = 0) {
@@ -466,365 +523,483 @@ fun ChoirSyncScreen(
                 }
             }
 
-            // Single unified LazyColumn so the Transport Deck AND all songs scroll freely with zero lock!
-            LazyColumn(
+            // Host Layout: Songs & Search on TOP, Collapsible Transport Controller Dock on BOTTOM!
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
-                    .padding(horizontal = 16.dp),
-                contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                statusBanner?.let { msg ->
-                    item(key = "status_banner") {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = ChoirCobaltSurface,
-                            border = BorderStroke(1.dp, ChoirCobaltBorder),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    contentPadding = PaddingValues(top = 10.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    statusBanner?.let { msg ->
+                        item(key = "status_banner") {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = ChoirCobaltSurface,
+                                border = BorderStroke(1.dp, ChoirCobaltBorder),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(msg, color = TextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                                IconButton(onClick = { statusBanner = null }, modifier = Modifier.size(20.dp)) {
-                                    Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = TextSecondary)
+                                Row(
+                                    Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(msg, color = TextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                    IconButton(onClick = { statusBanner = null }, modifier = Modifier.size(20.dp)) {
+                                        Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = TextSecondary)
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                item(key = "transport_deck") {
-                    GlassSurface(
-                        shape = RoundedCornerShape(22.dp),
-                        tint = if (isHosting) Color(0xD612223C) else Color(0xCC111826),
-                        accentBorder = if (isHosting) ChoirCobalt else Color.White,
-                        borderAlpha = if (isHosting) 0.38f else 0.14f,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        VesperLivePulseDot(active = isHosting, activeColor = ChoirCobalt, idleColor = TextTertiary, size = 7.dp)
-                                        Text(
-                                            if (isHosting) "HOST LIVE • $lanIp:${state.choirSession.hostPort} (rev ${state.manifestRev})" else "Host Server Offline",
-                                            color = if (isHosting) ChoirCobalt else TextSecondary,
-                                            fontFamily = FontFamily.Monospace,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-                                    Text(
-                                        activeSong?.title ?: "Select a song below",
-                                        color = TextPrimary,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 15.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Switch(
-                                    checked = isHosting,
-                                    onCheckedChange = { enable ->
-                                        onApplyJson(VesperNative.setChoirSessionMode(if (enable) "HOST" else "IDLE", "Vesper Choir Host"))
-                                        statusBanner = if (enable) "Hosting on $lanIp:18765 — singers can now join!" else "Host session stopped"
-                                    }
-                                )
-                            }
-
-                            if (members.isNotEmpty()) {
-                                Text(
-                                    if (allReady) "$readyCount of ${members.size} ready" else "$readyCount of ${members.size} ready — waiting for singers",
-                                    color = if (allReady) ChoirCobalt else StandbyAmber,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-
-                            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                VOCAL_ROLES.take(5).forEach { role ->
-                                    VesperPillChip(label = role, selected = hostMonitorRole == role, accent = ChoirCobalt) { hostMonitorRole = role }
-                                }
-                            }
-
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                Button(
-                                    onClick = { activeSong?.let { triggerHostSync(it) } },
-                                    enabled = allReady && activeSong != null,
-                                    colors = ButtonDefaults.buttonColors(containerColor = ChoirCobalt, contentColor = TextPrimary),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Start Sync", fontSize = 13.sp)
-                                }
-                                if (!allReady && activeSong != null) {
-                                    OutlinedButton(onClick = { triggerHostSync(activeSong) }) {
-                                        Text("Start anyway", fontSize = 12.sp, color = StandbyAmber)
-                                    }
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        VesperAudioManager.stop()
-                                        hostSyncPlaying = false
-                                        hostPaused = false
-                                        playbackPosMs = 0
-                                        playbackDurMs = 0
-                                        onApplyJson(VesperNative.setHostPlayback(false, 0L, 0L))
-                                    },
-                                    enabled = hostSyncPlaying || state.choirSession.isPlaying
-                                ) {
-                                    Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Stop", fontSize = 13.sp)
-                                }
-                            }
-
-                            // Timeline scrubber + -10s / Pause / +10s seek controls
-                            if (playbackDurMs > 0 || hostSyncPlaying) {
-                                val displayPos = if (isScrubbing) (scrubFraction * playbackDurMs).toInt() else playbackPosMs
-                                fun applyHostSeek(targetMs: Int) {
-                                    val clamped = targetMs.coerceIn(0, playbackDurMs.coerceAtLeast(0))
-                                    VesperAudioManager.seekTo(clamped)
-                                    playbackPosMs = clamped
-                                    if (isHosting && state.choirSession.isPlaying && !isLocalPreview) {
-                                        // Broadcast exact current host timestamp (zero +600ms lag!)
-                                        onApplyJson(VesperNative.setHostPlayback(true, System.currentTimeMillis(), clamped.toLong()))
-                                    }
-                                }
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    VesperCompactScrubber(
-                                        fraction = if (playbackDurMs > 0) {
-                                            if (isScrubbing) scrubFraction else (playbackPosMs.toFloat() / playbackDurMs.toFloat()).coerceIn(0f, 1f)
-                                        } else 0f,
-                                        enabled = playbackDurMs > 0,
-                                        accent = ChoirCobalt,
-                                        onScrub = { frac ->
-                                            isScrubbing = true
-                                            scrubFraction = frac
-                                        },
-                                        onScrubFinished = {
-                                            val target = (scrubFraction * playbackDurMs).toInt()
-                                            isScrubbing = false
-                                            applyHostSeek(target)
+                    if (showSongSearch) {
+                        item(key = "song_search") {
+                            OutlinedTextField(
+                                value = songSearchQuery,
+                                onValueChange = { songSearchQuery = it },
+                                placeholder = { Text("Search songs by title or key...", fontSize = 13.sp, color = TextTertiary) },
+                                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = ChoirCobalt) },
+                                trailingIcon = {
+                                    if (songSearchQuery.isNotEmpty()) {
+                                        IconButton(onClick = { songSearchQuery = "" }) {
+                                            Icon(Icons.Default.Close, contentDescription = "Clear", tint = TextSecondary)
                                         }
-                                    )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(formatAudioTime(displayPos), color = TextSecondary, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
-                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            IconButton(onClick = { applyHostSeek(VesperAudioManager.seekBy(-10_000)) }, modifier = Modifier.size(34.dp)) {
-                                                Icon(Icons.Default.Replay10, contentDescription = "Back 10s", tint = TextPrimary, modifier = Modifier.size(20.dp))
+                                    }
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+
+                    item(key = "host_tabs") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                VesperPillChip(label = "Songs (${state.choirSongs.size})", selected = hostTab == 0, accent = ChoirCobalt) { hostTab = 0 }
+                                VesperPillChip(label = "Members (${members.size})", selected = hostTab == 1, accent = ChoirCobalt) { hostTab = 1 }
+                            }
+                            if (hostTab == 0) {
+                                if (focusedSongId != null) {
+                                    VesperPillChip(label = "All Songs", selected = true, accent = StandbyAmber) { focusedSongId = null }
+                                } else {
+                                    TextButton(onClick = { showNewSongDialog = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                                        Icon(Icons.Default.Add, contentDescription = null, tint = ChoirCobalt, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("New Song", color = ChoirCobalt, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (hostTab == 0) {
+                        if (displayedSongs.isEmpty()) {
+                            item(key = "empty_songs") {
+                                Surface(shape = RoundedCornerShape(16.dp), color = Color(0xCC111722), border = BorderStroke(1.dp, SubtleHairline), modifier = Modifier.fillMaxWidth()) {
+                                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text("No matching songs", color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                                        Text("Tap + New Song above to add a rehearsal song or clear your search filter.", color = TextSecondary, fontSize = 13.sp)
+                                    }
+                                }
+                            }
+                        }
+                        items(displayedSongs, key = { it.id }) { song ->
+                            val isSelectedSong = song.id == activeSong?.id
+                            val isFocused = focusedSongId == song.id
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = Color(0xCC111722),
+                                border = BorderStroke(if (isSelectedSong) 1.5.dp else 1.dp, if (isSelectedSong) ChoirCobalt else SubtleHairline),
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    onApplyJson(VesperNative.setHostActiveSong(song.id, song.title))
+                                    focusedSongId = if (isFocused) null else song.id
+                                }
+                            ) {
+                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(song.title, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                                            Text("${song.keySignature} · ${song.bpm} BPM · ${song.tracks.size} parts", color = TextSecondary, fontSize = 12.sp)
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            if (isSelectedSong) {
+                                                Text("ACTIVE", color = ChoirCobalt, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                                             }
-                                            IconButton(
-                                                onClick = {
-                                                    val nowPlaying = VesperAudioManager.togglePause()
-                                                    hostPaused = !nowPlaying
-                                                    if (isHosting && !isLocalPreview) {
-                                                        if (nowPlaying) {
-                                                            val pos = VesperAudioManager.currentPositionMs().toLong()
-                                                            onApplyJson(VesperNative.setHostPlayback(true, System.currentTimeMillis(), pos))
-                                                        } else {
-                                                            onApplyJson(VesperNative.setHostPlayback(false, 0L, playbackPosMs.toLong()))
-                                                        }
-                                                    }
-                                                },
-                                                modifier = Modifier.size(36.dp)
+                                            Icon(
+                                                if (isFocused) Icons.Default.FullscreenExit else Icons.Default.CenterFocusStrong,
+                                                contentDescription = if (isFocused) "Show All Songs" else "Focus Song",
+                                                tint = if (isFocused) StandbyAmber else TextTertiary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+
+                                    song.tracks.forEach { track ->
+                                        Surface(shape = RoundedCornerShape(10.dp), color = SlateElevated, modifier = Modifier.fillMaxWidth()) {
+                                            Row(
+                                                Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
                                             ) {
-                                                Icon(
-                                                    if (hostPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                                                    contentDescription = if (hostPaused) "Resume" else "Pause",
-                                                    tint = ChoirCobalt,
-                                                    modifier = Modifier.size(22.dp)
-                                                )
-                                            }
-                                            IconButton(onClick = { applyHostSeek(VesperAudioManager.seekBy(10_000)) }, modifier = Modifier.size(34.dp)) {
-                                                Icon(Icons.Default.Forward10, contentDescription = "Forward 10s", tint = TextPrimary, modifier = Modifier.size(20.dp))
-                                            }
-                                        }
-                                        Text(formatAudioTime(playbackDurMs), color = TextSecondary, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
-                                    }
-                                }
-                            }
-
-                            // Volume control + quick mute
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                IconButton(
-                                    onClick = {
-                                        isMuted = !isMuted
-                                        VesperAudioManager.setMuted(isMuted)
-                                    },
-                                    modifier = Modifier.size(32.dp)
-                                ) {
-                                    Icon(
-                                        if (isMuted || volumeLevel == 0f) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
-                                        contentDescription = "Mute",
-                                        tint = if (isMuted) StandbyAmber else TextSecondary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                                Slider(
-                                    value = if (isMuted) 0f else volumeLevel,
-                                    onValueChange = { v ->
-                                        isMuted = false
-                                        volumeLevel = v
-                                        VesperAudioManager.setMuted(false)
-                                        VesperAudioManager.setVolume(v)
-                                    },
-                                    valueRange = 0f..1f,
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = TextPrimary,
-                                        activeTrackColor = ChoirCobalt,
-                                        inactiveTrackColor = SlatePressed
-                                    ),
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    "${if (isMuted) 0 else (volumeLevel * 100).toInt()}%",
-                                    color = TextSecondary,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 11.sp,
-                                    modifier = Modifier.width(36.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                item(key = "host_tabs") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            VesperPillChip(label = "Songs (${state.choirSongs.size})", selected = hostTab == 0, accent = ChoirCobalt) { hostTab = 0 }
-                            VesperPillChip(label = "Members (${members.size})", selected = hostTab == 1, accent = ChoirCobalt) { hostTab = 1 }
-                        }
-                        if (hostTab == 0) {
-                            TextButton(onClick = { showNewSongDialog = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                                Icon(Icons.Default.Add, contentDescription = null, tint = ChoirCobalt, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("New Song", color = ChoirCobalt, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
-                }
-
-                if (hostTab == 0) {
-                    items(state.choirSongs, key = { it.id }) { song ->
-                        val isSelectedSong = song.id == state.choirSession.activeSongId
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = Color(0xCC111722),
-                            border = BorderStroke(if (isSelectedSong) 1.5.dp else 1.dp, if (isSelectedSong) ChoirCobalt else SubtleHairline),
-                            modifier = Modifier.fillMaxWidth().clickable {
-                                onApplyJson(VesperNative.setHostActiveSong(song.id, song.title))
-                            }
-                        ) {
-                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(song.title, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
-                                        Text("${song.keySignature} · ${song.bpm} BPM · ${song.tracks.size} parts", color = TextSecondary, fontSize = 12.sp)
-                                    }
-                                    if (isSelectedSong) Text("ACTIVE", color = ChoirCobalt, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                }
-
-                                song.tracks.forEach { track ->
-                                    Surface(shape = RoundedCornerShape(10.dp), color = SlateElevated, modifier = Modifier.fillMaxWidth()) {
-                                        Row(
-                                            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Column(Modifier.weight(1f)) {
-                                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    Box(Modifier.clip(RoundedCornerShape(5.dp)).background(ChoirCobalt.copy(alpha = 0.2f)).padding(horizontal = 7.dp, vertical = 2.dp)) {
-                                                        Text(track.role, color = ChoirCobalt, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                                Column(Modifier.weight(1f)) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Box(Modifier.clip(RoundedCornerShape(5.dp)).background(ChoirCobalt.copy(alpha = 0.2f)).padding(horizontal = 7.dp, vertical = 2.dp)) {
+                                                            Text(track.role, color = ChoirCobalt, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                                        }
+                                                        Spacer(Modifier.width(6.dp))
+                                                        Text(track.sourceLabel, color = TextTertiary, fontSize = 10.sp)
                                                     }
-                                                    Spacer(Modifier.width(6.dp))
-                                                    Text(track.sourceLabel, color = TextTertiary, fontSize = 10.sp)
+                                                    Spacer(Modifier.height(2.dp))
+                                                    Text(track.label, color = TextPrimary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 }
-                                                Spacer(Modifier.height(2.dp))
-                                                Text(track.label, color = TextPrimary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            }
-                                            Row {
-                                                IconButton(onClick = {
-                                                    val ok = VesperAudioManager.playTrack(track.localPath) { hostSyncPlaying = false; hostPaused = false; isLocalPreview = false }
-                                                    isLocalPreview = ok
-                                                    hostSyncPlaying = ok
-                                                    hostPaused = false
-                                                    statusBanner = if (ok) "Previewing ${track.role}: ${track.label}" else "Unable to play ${track.label}"
-                                                }, modifier = Modifier.size(32.dp)) {
-                                                    Icon(Icons.Default.PlayArrow, contentDescription = "Preview", tint = ChoirCobalt)
-                                                }
-                                                IconButton(onClick = { onApplyJson(VesperNative.removeChoirTrack(song.id, track.id)) }, modifier = Modifier.size(32.dp)) {
-                                                    Icon(Icons.Default.Close, contentDescription = "Remove", tint = TextTertiary, modifier = Modifier.size(16.dp))
+                                                Row {
+                                                    IconButton(onClick = {
+                                                        val ok = VesperAudioManager.playTrack(track.localPath) { hostSyncPlaying = false; hostPaused = false; isLocalPreview = false }
+                                                        isLocalPreview = ok
+                                                        hostSyncPlaying = ok
+                                                        hostPaused = false
+                                                        statusBanner = if (ok) "Previewing ${track.role}: ${track.label}" else "Unable to play ${track.label}"
+                                                    }, modifier = Modifier.size(32.dp)) {
+                                                        Icon(Icons.Default.PlayArrow, contentDescription = "Preview", tint = ChoirCobalt)
+                                                    }
+                                                    IconButton(onClick = { onApplyJson(VesperNative.removeChoirTrack(song.id, track.id)) }, modifier = Modifier.size(32.dp)) {
+                                                        Icon(Icons.Default.Close, contentDescription = "Remove", tint = TextTertiary, modifier = Modifier.size(16.dp))
+                                                    }
                                                 }
                                             }
                                         }
                                     }
-                                }
 
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(onClick = { trackTargetSong = song }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
-                                        Icon(Icons.Default.LibraryMusic, contentDescription = null, modifier = Modifier.size(14.dp))
-                                        Spacer(Modifier.width(5.dp))
-                                        Text("Import Audio", fontSize = 12.sp)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(onClick = { trackTargetSong = song }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
+                                            Icon(Icons.Default.LibraryMusic, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            Spacer(Modifier.width(5.dp))
+                                            Text("Import Audio", fontSize = 12.sp)
+                                        }
+                                        if (song.youtubeRefUrl.isNotBlank()) {
+                                            TextButton(onClick = {
+                                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(song.youtubeRefUrl))) }
+                                            }) { Text("YouTube Ref", fontSize = 12.sp) }
+                                        }
                                     }
-                                    if (song.youtubeRefUrl.isNotBlank()) {
-                                        TextButton(onClick = {
-                                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(song.youtubeRefUrl))) }
-                                        }) { Text("YouTube Ref", fontSize = 12.sp) }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    if (members.isEmpty()) {
-                        item(key = "no_members") {
-                            Surface(shape = RoundedCornerShape(16.dp), color = Color(0xCC111722), border = BorderStroke(1.dp, SubtleHairline), modifier = Modifier.fillMaxWidth()) {
-                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text("No singers connected yet", color = TextPrimary, fontWeight = FontWeight.SemiBold)
-                                    Text("Turn on Host Server above, connect choir phones to the same Wi-Fi or Hotspot, and tap Join as Singer on their Home screen.", color = TextSecondary, fontSize = 13.sp)
                                 }
                             }
                         }
                     } else {
-                        items(members, key = { it.id }) { member ->
-                            Surface(shape = RoundedCornerShape(16.dp), color = Color(0xCC111722), border = BorderStroke(1.dp, SubtleHairline), modifier = Modifier.fillMaxWidth()) {
-                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text(member.name, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                                        Text(
-                                            "${member.assignedRole} • ${member.readiness}",
-                                            color = if (member.readiness == "Ready" || member.readiness == "Playing") ChoirCobalt else StandbyAmber,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
+                        if (members.isEmpty()) {
+                            item(key = "no_members") {
+                                Surface(shape = RoundedCornerShape(16.dp), color = Color(0xCC111722), border = BorderStroke(1.dp, SubtleHairline), modifier = Modifier.fillMaxWidth()) {
+                                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text("No singers connected yet", color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                                        Text("Turn on Host Server in the bottom dock, connect choir phones to the same Wi-Fi or Hotspot, and tap Join as Singer.", color = TextSecondary, fontSize = 13.sp)
                                     }
-                                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        VOCAL_ROLES.take(6).forEach { role ->
-                                            VesperPillChip(
-                                                label = role,
-                                                selected = member.assignedRole == role,
-                                                accent = ChoirCobalt
-                                            ) { onApplyJson(VesperNative.assignMemberRole(member.id, role)) }
+                                }
+                            }
+                        } else {
+                            items(members, key = { it.id }) { member ->
+                                Surface(shape = RoundedCornerShape(16.dp), color = Color(0xCC111722), border = BorderStroke(1.dp, SubtleHairline), modifier = Modifier.fillMaxWidth()) {
+                                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text(member.name, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                                            Text(
+                                                "${member.assignedRole} • ${member.readiness}",
+                                                color = if (member.readiness == "Ready" || member.readiness == "Playing") ChoirCobalt else StandbyAmber,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            VOCAL_ROLES.take(6).forEach { role ->
+                                                VesperPillChip(
+                                                    label = role,
+                                                    selected = member.assignedRole == role,
+                                                    accent = ChoirCobalt
+                                                ) { onApplyJson(VesperNative.assignMemberRole(member.id, role)) }
+                                            }
                                         }
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // BOTTOM: Collapsible Smoked-Glass Transport Controller Dock!
+                GlassSurface(
+                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                    tint = if (isHosting) Color(0xED0E1B30) else Color(0xED0D131F),
+                    accentBorder = if (isHosting) ChoirCobalt else Color.White,
+                    borderAlpha = if (isHosting) 0.42f else 0.16f,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                ) {
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { controllerExpanded = !controllerExpanded },
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    VesperLivePulseDot(active = isHosting, activeColor = ChoirCobalt, idleColor = TextTertiary, size = 7.dp)
+                                    Text(
+                                        if (isHosting) "HOST LIVE • ${members.size} singer${if (members.size == 1) "" else "s"}" else "Host Server Offline",
+                                        color = if (isHosting) ChoirCobalt else TextSecondary,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Text(
+                                    activeSong?.title ?: "Select a song above",
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (!controllerExpanded) {
+                                    IconButton(
+                                        onClick = { activeSong?.let { triggerHostSync(it) } },
+                                        enabled = activeSong != null,
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Icon(Icons.Default.PlayArrow, contentDescription = "Start Sync", tint = ChoirCobalt)
+                                    }
+                                    if (hostSyncPlaying || state.choirSession.isPlaying) {
+                                        IconButton(
+                                            onClick = {
+                                                VesperAudioManager.stop()
+                                                hostSyncPlaying = false
+                                                hostPaused = false
+                                                playbackPosMs = 0
+                                                playbackDurMs = 0
+                                                onApplyJson(VesperNative.setHostPlayback(false, 0L, 0L))
+                                            },
+                                            modifier = Modifier.size(34.dp)
+                                        ) {
+                                            Icon(Icons.Default.Stop, contentDescription = "Stop", tint = LiveRed)
+                                        }
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { controllerExpanded = !controllerExpanded },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(
+                                        if (controllerExpanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
+                                        contentDescription = if (controllerExpanded) "Collapse Controls" else "Expand Controls",
+                                        tint = TextSecondary
+                                    )
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = controllerExpanded,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut()
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        if (members.isNotEmpty()) {
+                                            if (allReady) "$readyCount of ${members.size} singers ready" else "$readyCount of ${members.size} ready (can still start)"
+                                        } else {
+                                            "Broadcast Server"
+                                        },
+                                        color = if (members.isNotEmpty() && !allReady) StandbyAmber else TextSecondary,
+                                        fontSize = 12.sp
+                                    )
+                                    Switch(
+                                        checked = isHosting,
+                                        onCheckedChange = { enable ->
+                                            if (enable && activeSong != null) {
+                                                onApplyJson(VesperNative.setHostActiveSong(activeSong.id, activeSong.title))
+                                            }
+                                            onApplyJson(VesperNative.setChoirSessionMode(if (enable) "HOST" else "IDLE", "Vesper Choir Host"))
+                                            statusBanner = if (enable) "Hosting on $lanIp:18765 — singers can now join!" else "Host session stopped"
+                                        }
+                                    )
+                                }
+
+                                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    VOCAL_ROLES.take(5).forEach { role ->
+                                        VesperPillChip(label = role, selected = hostMonitorRole == role, accent = ChoirCobalt) { hostMonitorRole = role }
+                                    }
+                                }
+
+                                // Clean 2-button transport row (NEVER wraps vertically!)
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                    Button(
+                                        onClick = { activeSong?.let { triggerHostSync(it) } },
+                                        enabled = activeSong != null,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (allReady) ChoirCobalt else StandbyAmber,
+                                            contentColor = if (allReady) Color.White else ObsidianCanvas
+                                        ),
+                                        modifier = Modifier.weight(1.4f).height(44.dp)
+                                    ) {
+                                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                            if (allReady) "Start Sync" else "Start Anyway",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            VesperAudioManager.stop()
+                                            hostSyncPlaying = false
+                                            hostPaused = false
+                                            playbackPosMs = 0
+                                            playbackDurMs = 0
+                                            onApplyJson(VesperNative.setHostPlayback(false, 0L, 0L))
+                                        },
+                                        enabled = hostSyncPlaying || state.choirSession.isPlaying,
+                                        modifier = Modifier.weight(1f).height(44.dp)
+                                    ) {
+                                        Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Stop", fontSize = 13.sp, maxLines = 1, softWrap = false)
+                                    }
+                                }
+
+                                if (playbackDurMs > 0 || hostSyncPlaying) {
+                                    val displayPos = if (isScrubbing) (scrubFraction * playbackDurMs).toInt() else playbackPosMs
+                                    fun applyHostSeek(targetMs: Int) {
+                                        val clamped = targetMs.coerceIn(0, playbackDurMs.coerceAtLeast(0))
+                                        VesperAudioManager.seekTo(clamped)
+                                        playbackPosMs = clamped
+                                        if (isHosting && state.choirSession.isPlaying && !isLocalPreview) {
+                                            onApplyJson(VesperNative.setHostPlayback(true, System.currentTimeMillis(), clamped.toLong()))
+                                        }
+                                    }
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        VesperCompactScrubber(
+                                            fraction = if (playbackDurMs > 0) {
+                                                if (isScrubbing) scrubFraction else (playbackPosMs.toFloat() / playbackDurMs.toFloat()).coerceIn(0f, 1f)
+                                            } else 0f,
+                                            enabled = playbackDurMs > 0,
+                                            accent = ChoirCobalt,
+                                            onScrub = { frac ->
+                                                isScrubbing = true
+                                                scrubFraction = frac
+                                            },
+                                            onScrubFinished = {
+                                                val target = (scrubFraction * playbackDurMs).toInt()
+                                                isScrubbing = false
+                                                applyHostSeek(target)
+                                            }
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(formatAudioTime(displayPos), color = TextSecondary, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                IconButton(onClick = { applyHostSeek(VesperAudioManager.seekBy(-10_000)) }, modifier = Modifier.size(34.dp)) {
+                                                    Icon(Icons.Default.Replay10, contentDescription = "Back 10s", tint = TextPrimary, modifier = Modifier.size(20.dp))
+                                                }
+                                                IconButton(
+                                                    onClick = {
+                                                        val nowPlaying = VesperAudioManager.togglePause()
+                                                        hostPaused = !nowPlaying
+                                                        if (isHosting && !isLocalPreview) {
+                                                            if (nowPlaying) {
+                                                                val pos = VesperAudioManager.currentPositionMs().toLong()
+                                                                onApplyJson(VesperNative.setHostPlayback(true, System.currentTimeMillis(), pos))
+                                                            } else {
+                                                                onApplyJson(VesperNative.setHostPlayback(false, 0L, playbackPosMs.toLong()))
+                                                            }
+                                                        }
+                                                    },
+                                                    modifier = Modifier.size(36.dp)
+                                                ) {
+                                                    Icon(
+                                                        if (hostPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                                        contentDescription = if (hostPaused) "Resume" else "Pause",
+                                                        tint = ChoirCobalt,
+                                                        modifier = Modifier.size(22.dp)
+                                                    )
+                                                }
+                                                IconButton(onClick = { applyHostSeek(VesperAudioManager.seekBy(10_000)) }, modifier = Modifier.size(34.dp)) {
+                                                    Icon(Icons.Default.Forward10, contentDescription = "Forward 10s", tint = TextPrimary, modifier = Modifier.size(20.dp))
+                                                }
+                                            }
+                                            Text(formatAudioTime(playbackDurMs), color = TextSecondary, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    IconButton(
+                                        onClick = {
+                                            isMuted = !isMuted
+                                            VesperAudioManager.setMuted(isMuted)
+                                        },
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(
+                                            if (isMuted || volumeLevel == 0f) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                                            contentDescription = "Mute",
+                                            tint = if (isMuted) StandbyAmber else TextSecondary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Slider(
+                                        value = if (isMuted) 0f else volumeLevel,
+                                        onValueChange = { v ->
+                                            isMuted = false
+                                            volumeLevel = v
+                                            VesperAudioManager.setMuted(false)
+                                            VesperAudioManager.setVolume(v)
+                                        },
+                                        valueRange = 0f..1f,
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = TextPrimary,
+                                            activeTrackColor = ChoirCobalt,
+                                            inactiveTrackColor = SlatePressed
+                                        ),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        "${if (isMuted) 0 else (volumeLevel * 100).toInt()}%",
+                                        color = TextSecondary,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.sp,
+                                        modifier = Modifier.width(36.dp)
+                                    )
                                 }
                             }
                         }
@@ -832,7 +1007,6 @@ fun ChoirSyncScreen(
                 }
             }
         } else {
-            // Dedicated Singer Receiver Screen (distinct Teal/Cyan identity)
             val discoveredMerged = remember(state.choirSession.discoveredHosts, subnetHosts) {
                 (state.choirSession.discoveredHosts + subnetHosts).distinctBy { it.hostIp }
             }
@@ -913,12 +1087,9 @@ fun ChoirSyncScreen(
                                 border = BorderStroke(1.dp, SingerAccent.copy(alpha = 0.45f)),
                                 modifier = Modifier.fillMaxWidth().clickable {
                                     scope.launch {
-                                        statusBanner = "Syncing precision clock with ${host.hostIp}..."
-                                        val clk = ChoirSyncListenerClient.measureClockOffset(host.hostIp, host.port).getOrNull()
+                                        statusBanner = "Joining ${host.name}..."
                                         ChoirSyncListenerClient.joinHost(host.hostIp, host.port, memberId, singerName, preferredRole)
                                             .onSuccess { assigned ->
-                                                clockSync = clk
-                                                rttMs = clk?.rttMs ?: 0L
                                                 preferredRole = assigned
                                                 connectedHostPort = host.port
                                                 connectedHostIp = host.hostIp
@@ -949,12 +1120,9 @@ fun ChoirSyncScreen(
                                         val ip = manualHostIp.trim()
                                         if (ip.isBlank()) return@OutlinedButton
                                         scope.launch {
-                                            statusBanner = "Connecting & syncing clock with $ip:18765..."
-                                            val clk = ChoirSyncListenerClient.measureClockOffset(ip, 18765).getOrNull()
+                                            statusBanner = "Connecting to $ip:18765..."
                                             ChoirSyncListenerClient.joinHost(ip, 18765, memberId, singerName, preferredRole)
                                                 .onSuccess { assigned ->
-                                                    clockSync = clk
-                                                    rttMs = clk?.rttMs ?: 0L
                                                     preferredRole = assigned
                                                     connectedHostPort = 18765
                                                     connectedHostIp = ip

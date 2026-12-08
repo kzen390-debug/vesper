@@ -64,18 +64,15 @@ object ChoirSyncListenerClient {
      */
     suspend fun measureClockOffset(hostIp: String, port: Int): Result<ClockSyncResult> = withContext(Dispatchers.IO) {
         runCatching {
-            // Warm-up probe to wake Wi-Fi radio / ARP cache
-            runCatching { httpGet("http://$hostIp:$port/api/time", connectMs = 2_500, readMs = 2_500) }
-
             var bestRtt = Long.MAX_VALUE
             var bestOffset = 0L
             var bestHostEpoch = System.currentTimeMillis()
             var bestElapsed = SystemClock.elapsedRealtime()
 
-            repeat(6) {
+            repeat(4) {
                 val e0 = SystemClock.elapsedRealtime()
                 val t0 = System.currentTimeMillis()
-                val body = httpGet("http://$hostIp:$port/api/time", connectMs = 2_500, readMs = 2_500)
+                val body = httpGet("http://$hostIp:$port/api/time", connectMs = 1_500, readMs = 1_500)
                 val e1 = SystemClock.elapsedRealtime()
                 val t1 = System.currentTimeMillis()
                 val rtt = (e1 - e0).coerceAtLeast(1L)
@@ -152,11 +149,18 @@ object ChoirSyncListenerClient {
         }
 
         val found = mutableListOf<DiscoveredHostUi>()
-        val batches = candidateIps.toList().chunked(48)
+        // Phase 1: Instant check of priority gateways (first 8 IPs)
+        val allCandidates = candidateIps.toList()
+        val priorityHits = coroutineScope {
+            allCandidates.take(8).map { ip -> async(Dispatchers.IO) { probeHost(ip, port, 240) } }.awaitAll().filterNotNull()
+        }
+        if (priorityHits.isNotEmpty()) return@withContext priorityHits.distinctBy { it.hostIp }
+
+        val batches = allCandidates.drop(8).chunked(128)
         for (batch in batches) {
             val hits = coroutineScope {
                 batch.map { ip ->
-                    async(Dispatchers.IO) { probeHost(ip, port) }
+                    async(Dispatchers.IO) { probeHost(ip, port, 260) }
                 }.awaitAll().filterNotNull()
             }
             found.addAll(hits)
@@ -168,9 +172,9 @@ object ChoirSyncListenerClient {
         found.distinctBy { it.hostIp }
     }
 
-    private fun probeHost(ip: String, port: Int): DiscoveredHostUi? {
+    private fun probeHost(ip: String, port: Int, timeoutMs: Int = 260): DiscoveredHostUi? {
         return runCatching {
-            val body = httpGet("http://$ip:$port/api/session.json", connectMs = 360, readMs = 450)
+            val body = httpGet("http://$ip:$port/api/session.json", connectMs = timeoutMs, readMs = timeoutMs + 140)
             val j = JSONObject(body)
             val name = j.optString("host_name", "").ifBlank { "Vesper Choir Host" }
             val song = j.optString("active_song_title", "").ifBlank { "ChoirSync Session" }
@@ -209,7 +213,7 @@ object ChoirSyncListenerClient {
                 val qId = URLEncoder.encode(memberId, "UTF-8")
                 val qName = URLEncoder.encode(name.ifBlank { "Singer" }, "UTF-8")
                 val qRole = URLEncoder.encode(preferredRole, "UTF-8")
-                val body = httpGet("http://$hostIp:$port/api/join?id=$qId&name=$qName&role=$qRole")
+                val body = httpGet("http://$hostIp:$port/api/join?id=$qId&name=$qName&role=$qRole", connectMs = 2_500, readMs = 3_000)
                 JSONObject(body).optString("assigned_role", preferredRole)
             }
         }
