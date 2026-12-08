@@ -24,6 +24,7 @@ pub struct ParsedRef {
 static KJV_GZ: &[u8] = include_bytes!("../assets/kjv.tsv.gz");
 static TAG_GZ: &[u8] = include_bytes!("../assets/tag.tsv.gz");
 static HIL_GZ: &[u8] = include_bytes!("../assets/hil.tsv.gz");
+static HYMNS_GZ: &[u8] = include_bytes!("../assets/hymns.tsv.gz");
 
 fn normalize_book_alias(raw: &str) -> String {
     let lower = raw.trim().to_lowercase();
@@ -291,7 +292,7 @@ pub fn search_verses(verses: &[ScriptureVerse], query: &str, translation: &str) 
                 || v.book.to_lowercase().contains(&q)
                 || v.text.to_lowercase().contains(&q)
         })
-        .take(100)
+        .take(200)
         .cloned()
         .collect()
 }
@@ -320,4 +321,26 @@ pub fn paginate_text(text: &str, scale_percent: u32) -> Vec<String> {
     }
     if pages.is_empty() { pages.push(trimmed.to_string()); }
     pages
+}
+
+
+pub fn builtin_hymns() -> Vec<(String, String, String, String)> {
+    let mut decoder = GzDecoder::new(HYMNS_GZ);
+    let mut text = String::new();
+    if decoder.read_to_string(&mut text).is_err() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(420);
+    for line in text.lines() {
+        let mut parts = line.splitn(4, '\t');
+        let Some(id) = parts.next() else { continue };
+        let Some(title) = parts.next() else { continue };
+        let Some(author) = parts.next() else { continue };
+        let Some(body_esc) = parts.next() else { continue };
+        let body = body_esc.replace("\\n", "\n");
+        if !title.is_empty() && !body.is_empty() {
+            out.push((id.to_string(), title.to_string(), author.to_string(), body));
+        }
+    }
+    out
 }

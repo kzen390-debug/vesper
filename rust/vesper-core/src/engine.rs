@@ -1,4 +1,4 @@
-use crate::bible::{builtin_verses, paginate_text, search_verses, ScriptureVerse};
+use crate::bible::{builtin_hymns, builtin_verses, paginate_text, search_verses, ScriptureVerse};
 use crate::choirsync::{default_choir_songs, ChoirSong, ChoirSyncSession, ChoirTrack};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -155,20 +155,10 @@ impl VesperEngine {
                     body: "Be careful for nothing; but in every thing by prayer and supplication with thanksgiving let your requests be made known unto God. And the peace of God, which passeth all understanding, shall keep your hearts and minds through Christ Jesus.".to_string(),
                 },
             ],
-            hymns: vec![
-                HymnItem {
-                    id: "hymn-doxology".to_string(),
-                    title: "Doxology (Old 100th)".to_string(),
-                    author: "Thomas Ken (Public Domain)".to_string(),
-                    body: "Praise God, from whom all blessings flow;\nPraise Him, all creatures here below;\nPraise Him above, ye heavenly host;\nPraise Father, Son, and Holy Ghost. Amen.".to_string(),
-                },
-                HymnItem {
-                    id: "hymn-amazing-grace".to_string(),
-                    title: "Amazing Grace".to_string(),
-                    author: "John Newton (Public Domain)".to_string(),
-                    body: "Amazing grace! how sweet the sound,\nThat saved a wretch like me!\nI once was lost, but now am found,\nWas blind, but now I see.\n\n'Twas grace that taught my heart to fear,\nAnd grace my fears relieved;\nHow precious did that grace appear\nThe hour I first believed.".to_string(),
-                },
-            ],
+            hymns: builtin_hymns()
+                .into_iter()
+                .map(|(id, title, author, body)| HymnItem { id, title, author, body })
+                .collect(),
             removed_hymn_undo: None,
             sermon_note: SermonNote {
                 title: "Sunday Message Draft".to_string(),
@@ -212,6 +202,13 @@ impl VesperEngine {
                 self.live.theme_id = data.theme_id;
                 self.service_order = data.service_order;
                 self.hymns = data.hymns;
+                if self.hymns.len() < 20 {
+                    for (id, title, author, body) in builtin_hymns() {
+                        if !self.hymns.iter().any(|h| h.id == id || h.title.eq_ignore_ascii_case(&title)) {
+                            self.hymns.push(HymnItem { id, title, author, body });
+                        }
+                    }
+                }
                 self.sermon_note = data.sermon_note;
                 if !data.choir_songs.is_empty() {
                     self.choir_songs = data.choir_songs;
