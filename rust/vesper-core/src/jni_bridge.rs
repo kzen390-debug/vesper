@@ -588,6 +588,36 @@ pub extern "system" fn Java_com_vesperworship_app_nativebridge_VesperNative_setC
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_vesperworship_app_nativebridge_VesperNative_setChoirEq(
+    mut env: JNIEnv,
+    _c: JClass,
+    enabled: jboolean,
+    preset: JString,
+    bands_csv: JString,
+) -> jstring {
+    let preset_s = get_str(&mut env, preset);
+    let bands_s = get_str(&mut env, bands_csv);
+    let parsed_bands: Vec<f32> = bands_s
+        .split(',')
+        .filter_map(|part| part.trim().parse::<f32>().ok())
+        .map(|v| v.clamp(-1.0, 1.0))
+        .take(5)
+        .collect();
+    if let Ok(mut s) = get_choir_session().lock() {
+        s.eq_enabled = enabled != 0;
+        if !preset_s.trim().is_empty() {
+            s.eq_preset = preset_s.trim().to_string();
+        }
+        if parsed_bands.len() == 5 {
+            s.eq_bands = parsed_bands;
+        }
+        s.manifest_rev = s.manifest_rev.saturating_add(1);
+    }
+    let json = state_json(&get_engine());
+    ret_str(&mut env, &json)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_vesperworship_app_nativebridge_VesperNative_startLanServer(
     _env: JNIEnv,
     _c: JClass,

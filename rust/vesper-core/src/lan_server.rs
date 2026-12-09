@@ -223,7 +223,7 @@ function renderSnapshot(d) {
       c.style.color = acc;
       c.style.fontWeight = '700';
       c.textContent = page.trim() ? page : (d.slide.title || '');
-      fitWrap(t, c, Math.round(vh * 0.05 * scale), Math.round(vh * 0.112 * scale));
+      fitWrap(t, c, Math.round(vh * 0.044 * scale), Math.round(vh * 0.088 * scale));
     } else if (isSermonSlide) {
       const heading = (d.slide.title || '').trim();
       if (heading) {
@@ -235,20 +235,20 @@ function renderSnapshot(d) {
       c.className = 'body';
       c.style.color = fg;
       c.textContent = page;
-      fitWrap(t, c, Math.round(vh * 0.052 * scale), Math.round(vh * 0.086 * scale));
+      fitWrap(t, c, Math.round(vh * 0.044 * scale), Math.round(vh * 0.072 * scale));
     } else if (isHymn) {
       t.style.display = 'none';
       c.className = 'body';
       c.style.color = fg;
       c.textContent = page;
-      fitWrap(t, c, Math.round(vh * 0.048 * scale), Math.round(vh * 0.092 * scale));
+      fitWrap(t, c, Math.round(vh * 0.042 * scale), Math.round(vh * 0.076 * scale));
     } else {
       t.style.display = 'block';
       t.textContent = d.slide.title + (d.slide.subtitle ? '  •  ' + d.slide.subtitle : '');
       c.className = 'body';
       c.style.color = fg;
       c.textContent = page;
-      fitWrap(t, c, Math.round(vh * 0.048 * scale), Math.round(vh * 0.084 * scale));
+      fitWrap(t, c, Math.round(vh * 0.042 * scale), Math.round(vh * 0.070 * scale));
     }
   } else {
     b.classList.remove('blackout');

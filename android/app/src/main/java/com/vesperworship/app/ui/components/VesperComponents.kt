@@ -611,22 +611,27 @@ fun VesperFullscreenLyricsOverlay(
         if (lyrics.isBlank()) emptyList() else lyrics.trim().lines()
     }
     val listState = rememberLazyListState()
+    var lyricFontSp by remember { mutableFloatStateOf(23f) }
     Dialog(
         onDismissRequest = onClose,
-        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false,
+            decorFitsSystemWindows = true
+        )
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color(0xFF06080D))
-                .statusBarsPadding()
+                .safeDrawingPadding()
                 .navigationBarsPadding()
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                        .padding(horizontal = 18.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -648,13 +653,29 @@ fun VesperFullscreenLyricsOverlay(
                             )
                         }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color.White.copy(alpha = 0.08f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                            modifier = Modifier.clickable { lyricFontSp = (lyricFontSp - 2f).coerceAtLeast(16f) }
+                        ) {
+                            Text("A−", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp))
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color.White.copy(alpha = 0.08f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                            modifier = Modifier.clickable { lyricFontSp = (lyricFontSp + 2f).coerceAtMost(36f) }
+                        ) {
+                            Text("A+", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp))
+                        }
                         if (onEdit != null) {
-                            IconButton(onClick = onEdit, modifier = Modifier.size(38.dp)) {
+                            IconButton(onClick = onEdit, modifier = Modifier.size(36.dp)) {
                                 Icon(Icons.Default.Edit, contentDescription = "Edit Lyrics", tint = accent)
                             }
                         }
-                        IconButton(onClick = onClose, modifier = Modifier.size(38.dp)) {
+                        IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
                             Icon(Icons.Default.Close, contentDescription = "Exit Fullscreen", tint = TextPrimary)
                         }
                     }
@@ -681,7 +702,7 @@ fun VesperFullscreenLyricsOverlay(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = 28.dp, vertical = 20.dp),
+                        contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 76.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         items(lines.size) { idx ->
@@ -692,8 +713,8 @@ fun VesperFullscreenLyricsOverlay(
                                 Text(
                                     text = line,
                                     color = TextPrimary,
-                                    fontSize = 23.sp,
-                                    lineHeight = 34.sp,
+                                    fontSize = lyricFontSp.sp,
+                                    lineHeight = (lyricFontSp * 1.48f).sp,
                                     textAlign = TextAlign.Center,
                                     modifier = Modifier.fillMaxWidth()
                                 )

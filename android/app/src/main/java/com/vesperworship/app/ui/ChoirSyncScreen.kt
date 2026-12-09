@@ -1,6 +1,9 @@
 package com.vesperworship.app.ui
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -61,6 +64,7 @@ import com.vesperworship.app.model.*
 import com.vesperworship.app.nativebridge.VesperNative
 import com.vesperworship.app.ui.components.*
 import com.vesperworship.app.ui.theme.*
+import com.vesperworship.app.updater.VesperQrCodeBox
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -120,6 +124,24 @@ fun ChoirSyncScreen(
     var previewingTrackId by remember { mutableStateOf<String?>(null) }
     var fullscreenHostSong by remember { mutableStateOf<ChoirSongUi?>(null) }
     var listenerFullscreenLyrics by remember { mutableStateOf(false) }
+    var showQrScanner by remember { mutableStateOf(false) }
+    var showManualPairing by remember { mutableStateOf(false) }
+    var showEnlargedHostQr by remember { mutableStateOf(false) }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            showQrScanner = true
+        } else {
+            statusBanner = "Camera permission is needed to scan the Host QR code."
+        }
+    }
+
+    fun broadcastHostEq(enabled: Boolean, preset: String, bands: List<Float>) {
+        val csv = bands.joinToString(",") { String.format(java.util.Locale.US, "%.3f", it) }
+        VesperNative.setChoirEq(enabled, preset, csv)
+    }
     var lastSongId by remember { mutableStateOf("") }
 
     // Stable persisted Singer memberId so reconnecting never creates duplicate members on Host
@@ -258,6 +280,7 @@ fun ChoirSyncScreen(
         val driftHistory = ArrayDeque<Long>(3)
         var highDriftStreak = 0
         var lastHardSeekAtMs = 0L
+        var lastRemoteEqKey = ""
         val jitterBaseMs = (memberId.hashCode().toLong() and 0x7FFFFFFFL) % 140L
         while (connectedHostIp == ip) {
             ChoirSyncListenerClient.pollSession(ip, connectedHostPort, memberId, preferredRole, authToken)
@@ -273,6 +296,11 @@ fun ChoirSyncScreen(
                     consecutiveFailures = 0
                     reconnecting = false
                     remoteSession = snap
+                    val eqKey = "${snap.eqEnabled}|${snap.eqPreset}|${snap.eqBands.joinToString(",")}"
+                    if (eqKey != lastRemoteEqKey) {
+                        lastRemoteEqKey = eqKey
+                        VesperAudioManager.applyRemoteEq(snap.eqEnabled, snap.eqPreset, snap.eqBands)
+                    }
                     val roleChanged = snap.assignedRole != lastAssignedRole
                     val songChanged = snap.activeSongId != lastSongId
                     val revChanged = snap.manifestRev != lastSeenRev
@@ -1246,19 +1274,50 @@ fun ChoirSyncScreen(
                                     ) {
                                         Text("Connected Singers (${members.size})", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
                                         if (state.choirSession.pairingCode.isNotBlank()) {
+                                            val hostLanIp = remember(state.choirSession.isHostRunning, state.choirSession.pairingCode) {
+                                                wifiOrHotspotLanIp()
+                                            }
+                                            val hasValidLanIp = isValidPrivateLanIp(hostLanIp)
+                                            val qrJoinUrl = if (hasValidLanIp) {
+                                                "vesper://choirsync?host=$hostLanIp&port=${state.choirSession.hostPort}&code=${state.choirSession.pairingCode}"
+                                            } else ""
                                             Surface(shape = RoundedCornerShape(12.dp), color = Color(0xCC111A29), border = BorderStroke(1.dp, ChoirCobalt.copy(alpha = 0.4f)), modifier = Modifier.fillMaxWidth()) {
-                                                Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                                    Column {
+                                                Row(
+                                                    Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    if (qrJoinUrl.isNotBlank()) {
+                                                        Column(
+                                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(10.dp))
+                                                                .clickable { showEnlargedHostQr = true }
+                                                        ) {
+                                                            VesperQrCodeBox(content = qrJoinUrl, size = 92.dp)
+                                                            Spacer(Modifier.height(3.dp))
+                                                            Text("Tap to Enlarge", color = ChoirCobalt, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
+                                                        }
+                                                    }
+                                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                        Text("Scan QR to Join", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                                         val minsLeft = ((state.choirSession.pairingCodeExpiresMs - System.currentTimeMillis()) / 60_000L).coerceAtLeast(0L)
                                                         Text(
-                                                            if (minsLeft > 0L) "Pairing Code (expires in ${minsLeft}m)" else "Pairing Code (auto-refreshing)",
+                                                            if (minsLeft > 0L) "Code expires in ${minsLeft}m" else "Code auto-refreshing",
                                                             color = TextSecondary,
-                                                            fontSize = 11.sp
+                                                            fontSize = 10.5.sp
                                                         )
                                                         Text(state.choirSession.pairingCode, color = ChoirCobalt, fontWeight = FontWeight.Bold, fontSize = 20.sp, letterSpacing = 4.sp)
-                                                    }
-                                                    VesperPillChip(label = "New Code", selected = false, accent = ChoirCobalt) {
-                                                        onApplyJson(VesperNative.rotateChoirPairingCode())
+                                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                            VesperPillChip(label = "New Code", selected = false, accent = ChoirCobalt) {
+                                                                onApplyJson(VesperNative.rotateChoirPairingCode())
+                                                            }
+                                                            if (qrJoinUrl.isNotBlank()) {
+                                                                VesperPillChip(label = "Big QR", selected = true, accent = ChoirCobalt) {
+                                                                    showEnlargedHostQr = true
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1384,12 +1443,16 @@ fun ChoirSyncScreen(
                                         ) {
                                             Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                                    Text("Equalizer ($eqPreset)", color = TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                                    Column(Modifier.weight(1f)) {
+                                                        Text("Equalizer ($eqPreset)", color = TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                                        Text("Synced live to all connected devices", color = TextSecondary, fontSize = 10.sp)
+                                                    }
                                                     Switch(
                                                         checked = eqEnabled,
                                                         onCheckedChange = { en ->
                                                             eqEnabled = en
                                                             VesperAudioManager.setEqEnabled(en)
+                                                            broadcastHostEq(en, eqPreset, eqBands)
                                                         }
                                                     )
                                                 }
@@ -1400,6 +1463,7 @@ fun ChoirSyncScreen(
                                                             eqPreset = VesperAudioManager.getEqPreset()
                                                             eqEnabled = VesperAudioManager.isEqEnabled()
                                                             eqBands = VesperAudioManager.getEqBandGains()
+                                                            broadcastHostEq(eqEnabled, eqPreset, eqBands)
                                                         }
                                                     }
                                                 }
@@ -1414,6 +1478,7 @@ fun ChoirSyncScreen(
                                                                 eqBands = VesperAudioManager.getEqBandGains()
                                                                 eqPreset = VesperAudioManager.getEqPreset()
                                                                 eqEnabled = VesperAudioManager.isEqEnabled()
+                                                                broadcastHostEq(eqEnabled, eqPreset, eqBands)
                                                             },
                                                             valueRange = -1f..1f,
                                                             accent = ChoirCobalt,
@@ -1501,7 +1566,8 @@ fun ChoirSyncScreen(
                                                             onApplyJson(VesperNative.setHostActiveSong(activeSong.id, activeSong.title))
                                                         }
                                                         onApplyJson(VesperNative.setChoirSessionMode("HOST", "Vesper Choir Host"))
-                                                        statusBanner = "Host Server is live — singers can now join on 2.4 GHz or 5 GHz Wi-Fi."
+                                                        broadcastHostEq(eqEnabled, eqPreset, eqBands)
+                                                        statusBanner = "Host Server is live — singers can scan your QR code in Members or join on Wi-Fi."
                                                     } else {
                                                         VesperAudioManager.stop()
                                                         hostSyncPlaying = false
@@ -1729,86 +1795,132 @@ fun ChoirSyncScreen(
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text("Join Your Choir Director", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                                 OutlinedTextField(value = singerName, onValueChange = { singerName = it }, label = { Text("Your Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    OutlinedTextField(
-                                        value = pairingCodeInput,
-                                        onValueChange = { pairingCodeInput = it.filter { ch -> ch.isDigit() }.take(6) },
-                                        label = { Text("6-Digit Pairing Code") },
-                                        placeholder = { Text("000000") },
-                                        singleLine = true,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Button(
-                                        onClick = {
-                                            if (authToken.isBlank() && pairingCodeInput.trim().length != 6) {
-                                                statusBanner = "Enter the 6-digit pairing code shown on the Host device first."
-                                                return@Button
-                                            }
-                                            scope.launch {
-                                                var targetHost = discoveredMerged.firstOrNull()
-                                                if (targetHost == null && manualHostIp.isBlank()) {
-                                                    targetHost = runEnhancedWifiScan(silent = false).firstOrNull()
-                                                }
-                                                val targetIp = targetHost?.hostIp ?: manualHostIp.trim()
-                                                val targetPort = targetHost?.port ?: 18765
-                                                if (targetIp.isBlank()) {
-                                                    statusBanner = "No ChoirSync Host found yet — tap Find Nearby Choir or enter Host IP below."
-                                                    return@launch
-                                                }
-                                                statusBanner = "Connecting to ${targetHost?.name ?: targetIp}..."
-                                                ChoirSyncListenerClient.joinHost(targetIp, targetPort, memberId, singerName, preferredRole, pairingCodeInput, authToken)
-                                                    .onSuccess { res ->
-                                                        preferredRole = res.assignedRole
-                                                        authToken = res.token
-                                                        waitingApproval = !res.approval.equals("Approved", ignoreCase = true)
-                                                        connectedHostPort = targetPort
-                                                        connectedHostIp = targetIp
-                                                        statusBanner = if (waitingApproval) {
-                                                            "Join request sent • Waiting for Host approval"
-                                                        } else {
-                                                            "Connected! Assigned part: ${res.assignedRole}"
-                                                        }
-                                                    }
-                                                    .onFailure { err ->
-                                                        statusBanner = when (err) {
-                                                            is InvalidPairingCodeException -> err.message ?: "Incorrect or expired pairing code. Ask Host for the current 6-digit code."
-                                                            else -> "Connection failed: ${err.message}"
-                                                        }
-                                                    }
-                                            }
-                                        },
-                                        enabled = !isScanningWifi && (pairingCodeInput.trim().length == 6 || authToken.isNotBlank()),
-                                        colors = ButtonDefaults.buttonColors(containerColor = SingerAccent, contentColor = Color(0xFF041016)),
-                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                                        modifier = Modifier.padding(top = 6.dp).height(54.dp)
-                                    ) {
-                                        Text("Connect", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-                                    }
-                                }
                                 Text("Preferred Vocal Part (Director can reassign anytime):", color = TextSecondary, fontSize = 12.sp)
                                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     VOCAL_ROLES.take(5).forEach { role ->
                                         VesperPillChip(label = role, selected = preferredRole == role, accent = SingerAccent) { preferredRole = role }
                                     }
                                 }
+                                // Primary 1-tap QR Code Scanner
                                 Button(
+                                    onClick = {
+                                        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                                        if (granted) {
+                                            showQrScanner = true
+                                        } else {
+                                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = SingerAccent, contentColor = Color(0xFF041016)),
+                                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                                ) {
+                                    Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(20.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Scan Host QR Code", fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
+                                }
+                                OutlinedButton(
                                     onClick = { scope.launch { runEnhancedWifiScan(silent = false) } },
                                     enabled = !isScanningWifi,
-                                    colors = ButtonDefaults.buttonColors(containerColor = SingerAccent, contentColor = Color(0xFF041016)),
+                                    border = BorderStroke(1.dp, SingerAccent.copy(alpha = 0.45f)),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     if (isScanningWifi) {
-                                        CircularProgressIndicator(color = Color(0xFF041016), strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                        CircularProgressIndicator(color = SingerAccent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(8.dp))
-                                        Text("Scanning Wi-Fi & Hotspot...", fontWeight = FontWeight.SemiBold)
+                                        Text("Scanning Wi-Fi & Hotspot...", color = SingerAccent, fontWeight = FontWeight.SemiBold)
                                     } else {
-                                        Icon(Icons.Default.WifiFind, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Default.WifiFind, contentDescription = null, tint = SingerAccent, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Find Nearby Choir", fontWeight = FontWeight.SemiBold)
+                                        Text("Find Nearby Choir on Wi-Fi", color = SingerAccent, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                                // Optional Manual 6-Digit Pairing Code (collapsible)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { showManualPairing = !showManualPairing }
+                                        .padding(vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "Or enter 6-digit Pairing Code (optional)",
+                                        color = TextSecondary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Icon(
+                                        if (showManualPairing) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        contentDescription = null,
+                                        tint = TextSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                AnimatedVisibility(
+                                    visible = showManualPairing,
+                                    enter = expandVertically() + fadeIn(),
+                                    exit = shrinkVertically() + fadeOut()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        OutlinedTextField(
+                                            value = pairingCodeInput,
+                                            onValueChange = { pairingCodeInput = it.filter { ch -> ch.isDigit() }.take(6) },
+                                            label = { Text("6-Digit Pairing Code") },
+                                            placeholder = { Text("000000") },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Button(
+                                            onClick = {
+                                                if (authToken.isBlank() && pairingCodeInput.trim().length != 6) {
+                                                    statusBanner = "Enter the 6-digit pairing code shown on the Host device first."
+                                                    return@Button
+                                                }
+                                                scope.launch {
+                                                    var targetHost = discoveredMerged.firstOrNull()
+                                                    if (targetHost == null && manualHostIp.isBlank()) {
+                                                        targetHost = runEnhancedWifiScan(silent = false).firstOrNull()
+                                                    }
+                                                    val targetIp = targetHost?.hostIp ?: manualHostIp.trim()
+                                                    val targetPort = targetHost?.port ?: 18765
+                                                    if (targetIp.isBlank()) {
+                                                        statusBanner = "No ChoirSync Host found yet — scan the Host QR code or enter Host IP below."
+                                                        return@launch
+                                                    }
+                                                    statusBanner = "Connecting to ${targetHost?.name ?: targetIp}..."
+                                                    ChoirSyncListenerClient.joinHost(targetIp, targetPort, memberId, singerName, preferredRole, pairingCodeInput, authToken)
+                                                        .onSuccess { res ->
+                                                            preferredRole = res.assignedRole
+                                                            authToken = res.token
+                                                            waitingApproval = !res.approval.equals("Approved", ignoreCase = true)
+                                                            connectedHostPort = targetPort
+                                                            connectedHostIp = targetIp
+                                                            statusBanner = if (waitingApproval) {
+                                                                "Join request sent • Waiting for Host approval"
+                                                            } else {
+                                                                "Connected! Assigned part: ${res.assignedRole}"
+                                                            }
+                                                        }
+                                                        .onFailure { err ->
+                                                            statusBanner = when (err) {
+                                                                is InvalidPairingCodeException -> err.message ?: "Incorrect or expired pairing code. Ask Host for the current 6-digit code."
+                                                                else -> "Connection failed: ${err.message}"
+                                                            }
+                                                        }
+                                                }
+                                            },
+                                            enabled = !isScanningWifi && (pairingCodeInput.trim().length == 6 || authToken.isNotBlank()),
+                                            colors = ButtonDefaults.buttonColors(containerColor = SingerAccent, contentColor = Color(0xFF041016)),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                                            modifier = Modifier.padding(top = 6.dp).height(54.dp)
+                                        ) {
+                                            Text("Connect", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                                        }
                                     }
                                 }
                             }
@@ -1999,7 +2111,7 @@ fun ChoirSyncScreen(
                                     when {
                                         reconnecting -> "Reconnecting to Host Wi-Fi..."
                                         partHasNoAudio -> "Silent — No ${snap?.assignedRole ?: preferredRole} track assigned"
-                                        listenerReadiness == "Playing" -> "Auto-Sync Active • Background Audio"
+                                        listenerReadiness == "Playing" -> if (snap?.eqEnabled == true) "Auto-Sync • Host EQ: ${snap.eqPreset}" else "Auto-Sync Active • Background Audio"
                                         listenerReadiness == "Ready" -> "Ready • Waiting for Director"
                                         listenerReadiness == "Fetching" -> "Syncing ${snap?.assignedRole ?: preferredRole} part..."
                                         else -> "Connected • Syncing..."
@@ -2395,6 +2507,98 @@ fun ChoirSyncScreen(
                 ) { Text("End and return") }
             },
             dismissButton = { TextButton(onClick = { confirmExit = false }) { Text("Stay", color = TextSecondary) } }
+        )
+    }
+
+    if (showQrScanner) {
+        VesperQrScannerDialog(
+            accent = SingerAccent,
+            onDismiss = { showQrScanner = false },
+            onResult = { rawQr ->
+                showQrScanner = false
+                val parsed = parseChoirSyncQrPayload(rawQr)
+                if (parsed == null) {
+                    statusBanner = "Unrecognized QR code. Scan the ChoirSync Join QR shown in the Host's Members panel."
+                } else {
+                    manualHostIp = parsed.hostIp
+                    pairingCodeInput = parsed.pairingCode
+                    statusBanner = "QR scanned! Connecting to ${parsed.hostIp}..."
+                    scope.launch {
+                        ChoirSyncListenerClient.joinHost(
+                            parsed.hostIp,
+                            parsed.port,
+                            memberId,
+                            singerName,
+                            preferredRole,
+                            parsed.pairingCode,
+                            authToken
+                        ).onSuccess { res ->
+                            preferredRole = res.assignedRole
+                            authToken = res.token
+                            waitingApproval = !res.approval.equals("Approved", ignoreCase = true)
+                            connectedHostPort = parsed.port
+                            connectedHostIp = parsed.hostIp
+                            statusBanner = if (waitingApproval) {
+                                "Join request sent via QR • Waiting for Host approval"
+                            } else {
+                                "Connected via QR! Assigned part: ${res.assignedRole}"
+                            }
+                        }.onFailure { err ->
+                            statusBanner = when (err) {
+                                is InvalidPairingCodeException -> err.message ?: "QR code expired. Ask Host to refresh the QR / pairing code."
+                                else -> "QR connection failed: ${err.message}"
+                            }
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    if (showEnlargedHostQr && state.choirSession.pairingCode.isNotBlank()) {
+        val hostLanIp = wifiOrHotspotLanIp()
+        val qrJoinUrl = if (isValidPrivateLanIp(hostLanIp)) {
+            "vesper://choirsync?host=$hostLanIp&port=${state.choirSession.hostPort}&code=${state.choirSession.pairingCode}"
+        } else ""
+        AlertDialog(
+            onDismissRequest = { showEnlargedHostQr = false },
+            containerColor = SlateCard,
+            title = { Text("ChoirSync Join QR", color = TextPrimary, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (qrJoinUrl.isNotBlank()) {
+                        VesperQrCodeBox(content = qrJoinUrl, size = 220.dp)
+                    } else {
+                        Text("Connect to Wi-Fi or turn on Mobile Hotspot to generate a Join QR code.", color = StandbyAmber, fontSize = 12.5.sp, textAlign = TextAlign.Center)
+                    }
+                    Text(
+                        "Pairing Code: ${state.choirSession.pairingCode}",
+                        color = ChoirCobalt,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        letterSpacing = 3.sp
+                    )
+                    if (isValidPrivateLanIp(hostLanIp)) {
+                        Text("$hostLanIp:${state.choirSession.hostPort}", color = TextSecondary, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp)
+                    }
+                    Text(
+                        "Singers open ChoirSync → Join as Singer → Scan Host QR Code.",
+                        color = TextSecondary,
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { showEnlargedHostQr = false },
+                    colors = ButtonDefaults.buttonColors(containerColor = ChoirCobalt, contentColor = Color.White)
+                ) { Text("Done", fontWeight = FontWeight.SemiBold) }
+            }
         )
     }
 

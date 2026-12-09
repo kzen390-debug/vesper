@@ -59,7 +59,10 @@ data class RemoteSessionSnapshot(
     val positionMs: Long = 0L,
     val startPositionMs: Long,
     val assignedRole: String,
-    val activeTracks: List<RemoteTrackMeta>
+    val activeTracks: List<RemoteTrackMeta>,
+    val eqEnabled: Boolean = false,
+    val eqPreset: String = "Flat",
+    val eqBands: List<Float> = listOf(0f, 0f, 0f, 0f, 0f)
 )
 
 data class ClockSyncResult(
@@ -512,7 +515,12 @@ object ChoirSyncListenerClient {
                 positionMs = j.optLong("start_position_ms", j.optLong("position_ms", 0L)),
                 startPositionMs = j.optLong("start_position_ms", j.optLong("position_ms", 0L)),
                 assignedRole = assigned,
-                activeTracks = tracks
+                activeTracks = tracks,
+                eqEnabled = j.optBoolean("eq_enabled", false),
+                eqPreset = j.optString("eq_preset", "Flat"),
+                eqBands = j.optJSONArray("eq_bands")?.let { arr ->
+                    (0 until minOf(5, arr.length())).map { idx -> arr.optDouble(idx, 0.0).toFloat().coerceIn(-1f, 1f) }
+                }?.takeIf { it.size == 5 } ?: listOf(0f, 0f, 0f, 0f, 0f)
             )
         }
     }

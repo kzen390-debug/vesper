@@ -6,8 +6,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val vesperVersionCode = (project.findProperty("vesperVersionCode") as String?)?.toIntOrNull() ?: 20502
-val vesperVersionName = (project.findProperty("vesperVersionName") as String?) ?: "2.5.2-dev"
+val vesperVersionCode = (project.findProperty("vesperVersionCode") as String?)?.toIntOrNull() ?: 20503
+val vesperVersionName = (project.findProperty("vesperVersionName") as String?) ?: "2.5.3-dev"
 
 val releaseKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")?.trim().orEmpty()
 val releaseKeystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")?.trim().orEmpty()
@@ -120,6 +120,10 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("com.google.zxing:core:3.5.3")
+    implementation("androidx.camera:camera-core:1.4.1")
+    implementation("androidx.camera:camera-camera2:1.4.1")
+    implementation("androidx.camera:camera-lifecycle:1.4.1")
+    implementation("androidx.camera:camera-view:1.4.1")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

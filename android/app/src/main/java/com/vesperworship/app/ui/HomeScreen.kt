@@ -503,19 +503,12 @@ fun VesperHomeScreen(
         "announcements" -> InfoDialog(
             title = "What's New in v${BuildConfig.VERSION_NAME}",
             body = "BUG FIXES\n" +
-                "• Fixed Interactive Tutorial bottom buttons being covered by Android's 3-button navigation bar.\n" +
-                "• Fixed Worship Present Presentation Scale not scaling monitor text or mirroring accurately across phone preview, HDMI projector, and LAN display, and removed page numbering / overlay chrome so text fits cleanly.\n" +
-                "• Fixed Sermon Notes jumping back to the Title slide when editing text and projecting again.\n" +
-                "• Removed the broken LAN status badge from the Worship Present top bar.\n" +
-                "• Fixed ChoirSync multi-device sync drift, pre-roll countdown spin, and HTTP 403 pairing code error handling.\n\n" +
-                "IMPROVEMENTS\n" +
-                "• Added 5 GHz Wi-Fi & Hotspot support for ChoirSync discovery and low-latency sync (directed subnet UDP broadcast, LinkProperties gateway scan, and Wi-Fi Low-Latency Lock).\n" +
-                "• Redesigned ChoirSync Host dock with a 3-button switcher (Controls · Audio & Sync · Members) and removed the redundant Controls text link.\n" +
-                "• Renamed the Worship Present Themes tab to Customize.\n\n" +
+                "• Fixed Worship Present Presentation Scale stalling at 120%–140% on phone preview by using pixel-exact 1:1 scaling independent of Android system font scale, mirroring HDMI and LAN monitors accurately.\n" +
+                "• Fixed Fullscreen Lyrics clipping the bottom lyric line behind the Android navigation bar and unified the fullscreen lyrics view (with A− / A+ font sizing) across both Host and Listener.\n\n" +
                 "NEW FEATURES\n" +
-                "• New ChoirSync Audio & Sync panel combining Vocal Parts (Full Mix, Soprano, Alto, Tenor, Bass), Song Volume, 5-Band Equalizer with presets, and All-Devices Sync controls.\n" +
-                "• Structured Sermon Notes with '+ Add Outline & Key Points Slide' and independent Show Title / Show Live / Points Only controls.\n" +
-                "• Delete songs (with confirmation) directly in ChoirSync and Library → ChoirSync."
+                "• ChoirSync QR Code Pairing: Host displays a scannable Join QR Code (with tap-to-enlarge) in the Members panel, and Singers can connect in one tap using the built-in offline QR scanner (manual 6-digit Pairing Code is now optional).\n" +
+                "• Multi-Device Synced Equalizer: Host 5-band Equalizer toggles, presets, and band adjustments now broadcast and apply live across all connected Singer devices.\n" +
+                "• Worship Present Sermon Decks: Create and switch between multiple Sermon Titles (+ New Title) and collapse or expand individual sermon slides (with Collapse All / Expand All and 1-tap Live projection)."
         ) { activeModal = null }
 
         "updates" -> AlertDialog(

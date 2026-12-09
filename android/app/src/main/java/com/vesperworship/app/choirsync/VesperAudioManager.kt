@@ -81,6 +81,25 @@ object VesperAudioManager {
     fun getEqPreset(): String = eqPresetName
     fun getEqBandGains(): List<Float> = eqBandGains.toList()
 
+    fun applyRemoteEq(enabled: Boolean, preset: String, bands: List<Float>) {
+        eqEnabled = enabled
+        if (preset.isNotBlank()) eqPresetName = preset
+        if (bands.size == eqBandGains.size) {
+            for (i in eqBandGains.indices) {
+                eqBandGains[i] = bands[i].coerceIn(-1f, 1f)
+            }
+        }
+        val eq = equalizer
+        if (eq != null) {
+            runCatching {
+                eq.enabled = eqEnabled
+                if (eqEnabled) applyBandsToEqualizer(eq)
+            }
+        } else if (eqEnabled && player != null) {
+            attachEqualizerTo(player)
+        }
+    }
+
     fun setEqEnabled(enabled: Boolean) {
         eqEnabled = enabled
         val eq = equalizer

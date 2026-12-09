@@ -111,8 +111,22 @@ pub struct ChoirSyncSession {
     pub pairing_code: String,
     #[serde(default)]
     pub pairing_code_expires_ms: u64,
+    #[serde(default)]
+    pub eq_enabled: bool,
+    #[serde(default = "default_eq_preset")]
+    pub eq_preset: String,
+    #[serde(default = "default_eq_bands")]
+    pub eq_bands: Vec<f32>,
     pub members: Vec<ChoirMember>,
     pub discovered_hosts: Vec<DiscoveredHost>,
+}
+
+fn default_eq_preset() -> String {
+    "Flat".to_string()
+}
+
+fn default_eq_bands() -> Vec<f32> {
+    vec![0.0, 0.0, 0.0, 0.0, 0.0]
 }
 
 impl Default for ChoirSyncSession {
@@ -132,6 +146,9 @@ impl Default for ChoirSyncSession {
             calibration_offset_ms: 0,
             pairing_code: String::new(),
             pairing_code_expires_ms: 0,
+            eq_enabled: false,
+            eq_preset: default_eq_preset(),
+            eq_bands: default_eq_bands(),
             members: Vec::new(),
             discovered_hosts: Vec::new(),
         }
@@ -995,6 +1012,9 @@ fn handle_tcp_client(
                     "start_position_ms": s.start_position_ms,
                     "member_id": auth_member_id,
                     "assigned_role": assigned_role,
+                    "eq_enabled": s.eq_enabled,
+                    "eq_preset": s.eq_preset,
+                    "eq_bands": s.eq_bands,
                     "members": approved_members,
                     "active_tracks": active_tracks
                 })

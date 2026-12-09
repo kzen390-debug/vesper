@@ -35,7 +35,11 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import android.content.Context
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import org.json.JSONArray
+import org.json.JSONObject
 import androidx.compose.ui.text.input.ImeAction
 import com.vesperworship.app.choirsync.OnlineSongResult
 import com.vesperworship.app.choirsync.OnlineSongsClient
@@ -601,15 +605,17 @@ private fun StagePreviewCanvas(state: VesperUiState) {
                 shape = shape
             )
     ) {
+        val density = LocalDensity.current
         val canvasH = maxHeight.value.coerceAtLeast(120f)
-        // Mirror VesperProjector & LAN Receiver exact viewport-height proportions
-        val desiredBodySp = when {
-            isTitleSlide -> canvasH * 0.112f * scaleFactor
-            isSermonSlide -> canvasH * 0.086f * scaleFactor
-            isLyricsOnlySlide -> canvasH * 0.092f * scaleFactor
-            else -> canvasH * 0.084f * scaleFactor
-        }.coerceIn(7f, canvasH * 0.26f)
-        val desiredTitleSp = (canvasH * (if (isSermonSlide) 0.052f else 0.048f) * scaleFactor).coerceIn(6.5f, canvasH * 0.14f)
+        val canvasHPx = constraints.maxHeight.toFloat().coerceAtLeast(120f)
+        // Exact 1:1 pixel-ratio mirror of VesperProjector (HDMI) & LAN Receiver (independent of system fontScale)
+        val desiredBodyPx = when {
+            isTitleSlide -> canvasHPx * 0.088f * scaleFactor
+            isSermonSlide -> canvasHPx * 0.072f * scaleFactor
+            isLyricsOnlySlide -> canvasHPx * 0.076f * scaleFactor
+            else -> canvasHPx * 0.070f * scaleFactor
+        }.coerceIn(12f, canvasHPx * 0.24f)
+        val desiredTitlePx = (canvasHPx * (if (isSermonSlide) 0.044f else 0.042f) * scaleFactor).coerceIn(10f, canvasHPx * 0.14f)
 
         var shrinkMult by remember(
             state.liveStatus,
@@ -623,8 +629,12 @@ private fun StagePreviewCanvas(state: VesperUiState) {
             state.lineSpacingPct
         ) { mutableFloatStateOf(1f) }
 
-        val effectiveBodySp = (desiredBodySp * shrinkMult).coerceAtLeast(6.5f)
-        val effectiveTitleSp = (desiredTitleSp * shrinkMult).coerceAtLeast(6f)
+        val effectiveBodyPx = (desiredBodyPx * shrinkMult).coerceAtLeast(10f)
+        val effectiveTitlePx = (desiredTitlePx * shrinkMult).coerceAtLeast(9f)
+        val effectiveBodySp = with(density) { effectiveBodyPx.toSp() }
+        val effectiveBodyLineHeight = with(density) { (effectiveBodyPx * lineSpacingMult).toSp() }
+        val effectiveTitleSp = with(density) { effectiveTitlePx.toSp() }
+        val effectiveTitleLineHeight = with(density) { (effectiveTitlePx * 1.2f).toSp() }
 
         if (customBgBitmap != null && state.liveStatus != "BLACKOUT") {
             Image(
@@ -678,9 +688,9 @@ private fun StagePreviewCanvas(state: VesperUiState) {
                     "LOGO" -> {
                         VesperEmblem(modifier = Modifier.size((canvasH * 0.18f).dp), cornerRadius = 11.dp)
                         Spacer(Modifier.height(6.dp))
-                        Text("VESPER", color = theme.accent, fontWeight = FontWeight.SemiBold, letterSpacing = 4.sp, fontSize = (canvasH * 0.065f).sp)
+                        Text("VESPER", color = theme.accent, fontWeight = FontWeight.SemiBold, letterSpacing = 4.sp, fontSize = with(density) { (canvasHPx * 0.065f).toSp() })
                         Spacer(Modifier.height(2.dp))
-                        Text("WORSHIP · REHEARSE · PRESENT", color = theme.text.copy(alpha = 0.72f), fontSize = (canvasH * 0.036f).sp, letterSpacing = 1.4.sp)
+                        Text("WORSHIP · REHEARSE · PRESENT", color = theme.text.copy(alpha = 0.72f), fontSize = with(density) { (canvasHPx * 0.036f).toSp() }, letterSpacing = 1.4.sp)
                     }
                     "LIVE" -> {
                         val title = slide?.title.orEmpty()
@@ -692,8 +702,8 @@ private fun StagePreviewCanvas(state: VesperUiState) {
                                     color = theme.accent,
                                     fontFamily = fontFamily,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = effectiveBodySp.sp,
-                                    lineHeight = (effectiveBodySp * lineSpacingMult).sp,
+                                    fontSize = effectiveBodySp,
+                                    lineHeight = effectiveBodyLineHeight,
                                     textAlign = textAlign,
                                     softWrap = true,
                                     overflow = TextOverflow.Clip,
@@ -713,8 +723,8 @@ private fun StagePreviewCanvas(state: VesperUiState) {
                                         color = theme.accent,
                                         fontFamily = FontFamily.SansSerif,
                                         fontWeight = FontWeight.Bold,
-                                        fontSize = effectiveTitleSp.sp,
-                                        lineHeight = (effectiveTitleSp * 1.2f).sp,
+                                        fontSize = effectiveTitleSp,
+                                        lineHeight = effectiveTitleLineHeight,
                                         textAlign = textAlign,
                                         modifier = Modifier.fillMaxWidth()
                                     )
@@ -725,8 +735,8 @@ private fun StagePreviewCanvas(state: VesperUiState) {
                                     color = theme.text,
                                     fontFamily = fontFamily,
                                     fontWeight = fontWeight,
-                                    fontSize = effectiveBodySp.sp,
-                                    lineHeight = (effectiveBodySp * lineSpacingMult).sp,
+                                    fontSize = effectiveBodySp,
+                                    lineHeight = effectiveBodyLineHeight,
                                     textAlign = textAlign,
                                     softWrap = true,
                                     overflow = TextOverflow.Clip,
@@ -744,8 +754,8 @@ private fun StagePreviewCanvas(state: VesperUiState) {
                                     color = theme.text,
                                     fontFamily = fontFamily,
                                     fontWeight = fontWeight,
-                                    fontSize = effectiveBodySp.sp,
-                                    lineHeight = (effectiveBodySp * lineSpacingMult).sp,
+                                    fontSize = effectiveBodySp,
+                                    lineHeight = effectiveBodyLineHeight,
                                     textAlign = textAlign,
                                     softWrap = true,
                                     overflow = TextOverflow.Clip,
@@ -765,8 +775,8 @@ private fun StagePreviewCanvas(state: VesperUiState) {
                                         color = theme.accent,
                                         fontFamily = FontFamily.SansSerif,
                                         fontWeight = FontWeight.Bold,
-                                        fontSize = effectiveTitleSp.sp,
-                                        lineHeight = (effectiveTitleSp * 1.2f).sp,
+                                        fontSize = effectiveTitleSp,
+                                        lineHeight = effectiveTitleLineHeight,
                                         textAlign = textAlign,
                                         modifier = Modifier.fillMaxWidth()
                                     )
@@ -777,8 +787,8 @@ private fun StagePreviewCanvas(state: VesperUiState) {
                                     color = theme.text,
                                     fontFamily = fontFamily,
                                     fontWeight = fontWeight,
-                                    fontSize = effectiveBodySp.sp,
-                                    lineHeight = (effectiveBodySp * lineSpacingMult).sp,
+                                    fontSize = effectiveBodySp,
+                                    lineHeight = effectiveBodyLineHeight,
                                     textAlign = textAlign,
                                     softWrap = true,
                                     overflow = TextOverflow.Clip,
@@ -2086,6 +2096,56 @@ private data class SermonSlideDraft(
     val keyPoints: String
 )
 
+private data class SermonDocEntry(
+    val id: String,
+    val title: String,
+    val body: String
+)
+
+private fun loadSermonLibrary(context: Context, fallbackTitle: String, fallbackBody: String): List<SermonDocEntry> {
+    val prefs = context.getSharedPreferences("vesper_sermon_library", Context.MODE_PRIVATE)
+    val raw = prefs.getString("sermon_docs_json", null)
+    val list = mutableListOf<SermonDocEntry>()
+    if (!raw.isNullOrBlank()) {
+        runCatching {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id").ifBlank { "sermon-$i" }
+                val title = obj.optString("title")
+                val body = obj.optString("body")
+                list.add(SermonDocEntry(id = id, title = title, body = body))
+            }
+        }
+    }
+    if (list.isEmpty()) {
+        list.add(
+            SermonDocEntry(
+                id = "sermon-default",
+                title = fallbackTitle.ifBlank { "Sunday Sermon" },
+                body = fallbackBody
+            )
+        )
+    }
+    return list
+}
+
+private fun saveSermonLibrary(context: Context, docs: List<SermonDocEntry>, activeId: String) {
+    val prefs = context.getSharedPreferences("vesper_sermon_library", Context.MODE_PRIVATE)
+    val arr = JSONArray()
+    docs.forEach { d ->
+        arr.put(JSONObject().apply {
+            put("id", d.id)
+            put("title", d.title)
+            put("body", d.body)
+        })
+    }
+    prefs.edit()
+        .putString("sermon_docs_json", arr.toString())
+        .putString("active_sermon_id", activeId)
+        .apply()
+}
+
 private fun parseSermonBodyToSlides(body: String): List<SermonSlideDraft> {
     val clean = body.replace("\r\n", "\n").trim()
     if (clean.isBlank()) {
@@ -2094,7 +2154,7 @@ private fun parseSermonBodyToSlides(body: String): List<SermonSlideDraft> {
     val blocks = if (clean.contains("\n===SLIDE===\n")) {
         clean.split("\n===SLIDE===\n")
     } else {
-        clean.split(Regex("\n\\s*\n"))
+        clean.split(Regex("\n\s*\n"))
     }
     val parsed = blocks.mapIndexedNotNull { idx, raw ->
         val block = raw.trim()
@@ -2147,11 +2207,85 @@ private fun flattenSermonSlidesForService(slides: List<SermonSlideDraft>): Strin
 
 @Composable
 private fun ServiceOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
+    val context = LocalContext.current
     var subTab by remember { mutableIntStateOf(0) } // 0 = Service Plan, 1 = Sermon Notes
-    var sermonTitle by remember(state.noteTitle) { mutableStateOf(state.noteTitle) }
-    var sermonSlides by remember(state.noteBody) { mutableStateOf(parseSermonBodyToSlides(state.noteBody)) }
+    var sermonDocs by remember {
+        mutableStateOf(loadSermonLibrary(context, state.noteTitle, state.noteBody))
+    }
+    var activeSermonId by remember {
+        val prefs = context.getSharedPreferences("vesper_sermon_library", Context.MODE_PRIVATE)
+        val savedId = prefs.getString("active_sermon_id", null)
+        mutableStateOf(sermonDocs.firstOrNull { it.id == savedId }?.id ?: sermonDocs.first().id)
+    }
+    val activeDoc = sermonDocs.firstOrNull { it.id == activeSermonId } ?: sermonDocs.first()
+    var sermonTitle by remember(activeSermonId) { mutableStateOf(activeDoc.title) }
+    var sermonSlides by remember(activeSermonId) { mutableStateOf(parseSermonBodyToSlides(activeDoc.body)) }
+    var collapsedSlideIds by remember(activeSermonId) { mutableStateOf<Set<Long>>(emptySet()) }
     var nextSlideId by remember { mutableLongStateOf(1000L) }
     var savedToast by remember { mutableStateOf(false) }
+    var showNewSermonDialog by remember { mutableStateOf(false) }
+    var newSermonTitleInput by remember { mutableStateOf("") }
+
+    fun persistActiveSermon(titleVal: String = sermonTitle, slidesVal: List<SermonSlideDraft> = sermonSlides) {
+        val serialized = serializeSermonSlides(slidesVal)
+        val cleanTitle = titleVal.trim().ifBlank { "Sermon Outline" }
+        val updated = sermonDocs.map { doc ->
+            if (doc.id == activeSermonId) doc.copy(title = cleanTitle, body = serialized) else doc
+        }
+        sermonDocs = updated
+        saveSermonLibrary(context, updated, activeSermonId)
+        onApply(VesperNative.saveSermonNote(cleanTitle, serialized))
+    }
+
+    if (showNewSermonDialog) {
+        AlertDialog(
+            onDismissRequest = { showNewSermonDialog = false },
+            containerColor = StageSmokedCard,
+            title = { Text("Create New Sermon Title", color = TextPrimary, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Start a fresh sermon deck with its own title and collapsible outline slides.",
+                        color = TextSecondary,
+                        fontSize = 12.5.sp
+                    )
+                    OutlinedTextField(
+                        value = newSermonTitleInput,
+                        onValueChange = { newSermonTitleInput = it },
+                        label = { Text("Sermon Title") },
+                        placeholder = { Text("e.g. Walking by Faith") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val title = newSermonTitleInput.trim().ifBlank { "Sermon ${sermonDocs.size + 1}" }
+                        persistActiveSermon()
+                        val newId = "sermon-${System.currentTimeMillis()}"
+                        val newDoc = SermonDocEntry(id = newId, title = title, body = "")
+                        val updated = sermonDocs + newDoc
+                        sermonDocs = updated
+                        activeSermonId = newId
+                        sermonTitle = title
+                        sermonSlides = listOf(SermonSlideDraft(id = 1L, outline = "", keyPoints = ""))
+                        collapsedSlideIds = emptySet()
+                        saveSermonLibrary(context, updated, newId)
+                        onApply(VesperNative.saveSermonNote(title, ""))
+                        newSermonTitleInput = ""
+                        showNewSermonDialog = false
+                        savedToast = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = StageChampagne, contentColor = StudioObsidian)
+                ) { Text("Create", fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewSermonDialog = false }) { Text("Cancel", color = TextSecondary) }
+            }
+        )
+    }
 
     Column(Modifier.fillMaxSize()) {
         VesperSegmentedToggle(
@@ -2168,12 +2302,88 @@ private fun ServiceOperatorTab(state: VesperUiState, onApply: (String) -> Unit) 
             ) {
                 GlassSurface(shape = RoundedCornerShape(16.dp), tint = StageSmokedCard, accentBorder = StageChampagne, borderAlpha = 0.25f) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Sermon Title & Quick Actions", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
-                        Text(
-                            "Project the title or any individual Outline / Key Point slide directly without jumping back to the title.",
-                            color = TextSecondary,
-                            fontSize = 11.5.sp
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Sermon Title & Decks", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
+                            OutlinedButton(
+                                onClick = {
+                                    newSermonTitleInput = ""
+                                    showNewSermonDialog = true
+                                },
+                                border = BorderStroke(1.dp, StageChampagne.copy(alpha = 0.55f)),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(32.dp)
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, tint = StageChampagne, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("New Title", color = StageChampagne, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+
+                        if (sermonDocs.size > 1) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                sermonDocs.forEach { doc ->
+                                    val isCurrent = doc.id == activeSermonId
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(if (isCurrent) StageChampagne.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.06f))
+                                            .border(1.dp, if (isCurrent) StageChampagne else Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
+                                            .clickable {
+                                                if (!isCurrent) {
+                                                    persistActiveSermon()
+                                                    activeSermonId = doc.id
+                                                    saveSermonLibrary(context, sermonDocs, doc.id)
+                                                    onApply(VesperNative.saveSermonNote(doc.title, doc.body))
+                                                    savedToast = false
+                                                }
+                                            }
+                                            .padding(start = 11.dp, end = if (sermonDocs.size > 1) 6.dp else 11.dp, top = 5.dp, bottom = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            doc.title.ifBlank { "Untitled" },
+                                            color = if (isCurrent) StageChampagne else TextPrimary,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = 140.dp)
+                                        )
+                                        if (sermonDocs.size > 1) {
+                                            Icon(
+                                                Icons.Default.Close,
+                                                contentDescription = "Delete Sermon",
+                                                tint = TextTertiary,
+                                                modifier = Modifier
+                                                    .size(14.dp)
+                                                    .clickable {
+                                                        val remaining = sermonDocs.filterNot { it.id == doc.id }
+                                                        if (remaining.isNotEmpty()) {
+                                                            sermonDocs = remaining
+                                                            if (activeSermonId == doc.id) {
+                                                                val next = remaining.first()
+                                                                activeSermonId = next.id
+                                                                onApply(VesperNative.saveSermonNote(next.title, next.body))
+                                                            }
+                                                            saveSermonLibrary(context, remaining, activeSermonId)
+                                                        }
+                                                    }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         OutlinedTextField(
                             value = sermonTitle,
                             onValueChange = { sermonTitle = it; savedToast = false },
@@ -2191,12 +2401,12 @@ private fun ServiceOperatorTab(state: VesperUiState, onApply: (String) -> Unit) 
                         ) {
                             StagePrimaryPill("Show Title Live") {
                                 val t = sermonTitle.trim().ifBlank { "Sermon Outline" }
-                                onApply(VesperNative.saveSermonNote(t, serializeSermonSlides(sermonSlides)))
+                                persistActiveSermon(t, sermonSlides)
                                 onApply(VesperNative.publishDirect(t, "", "", "SERMON_SLIDE"))
                             }
                             OutlinedButton(
                                 onClick = {
-                                    onApply(VesperNative.saveSermonNote(sermonTitle.trim(), serializeSermonSlides(sermonSlides)))
+                                    persistActiveSermon()
                                     savedToast = true
                                 },
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
@@ -2206,7 +2416,7 @@ private fun ServiceOperatorTab(state: VesperUiState, onApply: (String) -> Unit) 
                                     val t = sermonTitle.trim().ifBlank { "Sermon Outline" }
                                     val flat = flattenSermonSlidesForService(sermonSlides)
                                     if (flat.isNotBlank()) {
-                                        onApply(VesperNative.saveSermonNote(t, serializeSermonSlides(sermonSlides)))
+                                        persistActiveSermon(t, sermonSlides)
                                         onApply(VesperNative.addServiceItem("SERMON", t, "Sermon Outline", flat))
                                         savedToast = true
                                     }
@@ -2217,93 +2427,184 @@ private fun ServiceOperatorTab(state: VesperUiState, onApply: (String) -> Unit) 
                     }
                 }
 
+                // Slides Section Header with Collapse All / Expand All
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Slides (${sermonSlides.size})", color = TextSecondary, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
+                    val allCollapsed = sermonSlides.isNotEmpty() && sermonSlides.all { it.id in collapsedSlideIds }
+                    TextButton(
+                        onClick = {
+                            collapsedSlideIds = if (allCollapsed) emptySet() else sermonSlides.map { it.id }.toSet()
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.height(28.dp)
+                    ) {
+                        Icon(
+                            if (allCollapsed) Icons.Default.UnfoldMore else Icons.Default.UnfoldLess,
+                            contentDescription = null,
+                            tint = StageChampagne,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            if (allCollapsed) "Expand All" else "Collapse All",
+                            color = StageChampagne,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
                 sermonSlides.forEachIndexed { idx, slideDraft ->
+                    val isCollapsed = slideDraft.id in collapsedSlideIds
+                    val hasOutline = slideDraft.outline.isNotBlank()
+                    val hasPoints = slideDraft.keyPoints.isNotBlank()
+                    val previewText = when {
+                        hasOutline -> slideDraft.outline.trim()
+                        hasPoints -> slideDraft.keyPoints.trim().lineSequence().firstOrNull().orEmpty()
+                        else -> "Empty slide"
+                    }
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = StageSmokedCard,
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = if (isCollapsed) 0.09f else 0.14f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        collapsedSlideIds = if (isCollapsed) collapsedSlideIds - slideDraft.id else collapsedSlideIds + slideDraft.id
+                                    },
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    "Slide ${idx + 1}",
-                                    color = StageChampagne,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.5.sp
-                                )
-                                if (sermonSlides.size > 1) {
-                                    IconButton(
-                                        onClick = {
-                                            sermonSlides = sermonSlides.filterNot { it.id == slideDraft.id }
-                                            savedToast = false
-                                        },
-                                        modifier = Modifier.size(28.dp)
-                                    ) {
-                                        Icon(Icons.Default.DeleteOutline, contentDescription = "Remove Slide", tint = TextTertiary, modifier = Modifier.size(18.dp))
-                                    }
-                                }
-                            }
-                            OutlinedTextField(
-                                value = slideDraft.outline,
-                                onValueChange = { v ->
-                                    sermonSlides = sermonSlides.map { if (it.id == slideDraft.id) it.copy(outline = v) else it }
-                                    savedToast = false
-                                },
-                                label = { Text("Outline Heading (optional)") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            OutlinedTextField(
-                                value = slideDraft.keyPoints,
-                                onValueChange = { v ->
-                                    sermonSlides = sermonSlides.map { if (it.id == slideDraft.id) it.copy(keyPoints = v) else it }
-                                    savedToast = false
-                                },
-                                label = { Text("Key Points") },
-                                minLines = 3,
-                                maxLines = 8,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                val hasOutline = slideDraft.outline.isNotBlank()
-                                val hasPoints = slideDraft.keyPoints.isNotBlank()
-                                StagePrimaryPill("Show Live") {
-                                    if (hasOutline || hasPoints) {
-                                        onApply(VesperNative.saveSermonNote(sermonTitle.trim(), serializeSermonSlides(sermonSlides)))
-                                        onApply(
-                                            VesperNative.publishDirect(
-                                                slideDraft.outline.trim(),
-                                                "",
-                                                slideDraft.keyPoints.trim(),
-                                                "SERMON_SLIDE"
-                                            )
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        if (isCollapsed) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
+                                        contentDescription = if (isCollapsed) "Expand Slide" else "Collapse Slide",
+                                        tint = StageChampagne,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            "Slide ${idx + 1}",
+                                            color = StageChampagne,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.5.sp
                                         )
+                                        if (isCollapsed) {
+                                            Text(
+                                                previewText,
+                                                color = TextSecondary,
+                                                fontSize = 11.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
-                                if (hasOutline && hasPoints) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            onApply(VesperNative.saveSermonNote(sermonTitle.trim(), serializeSermonSlides(sermonSlides)))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    if (isCollapsed && (hasOutline || hasPoints)) {
+                                        VesperPillChip(label = "Live", selected = true, accent = StageChampagne) {
+                                            persistActiveSermon()
                                             onApply(
                                                 VesperNative.publishDirect(
-                                                    "",
+                                                    slideDraft.outline.trim(),
                                                     "",
                                                     slideDraft.keyPoints.trim(),
                                                     "SERMON_SLIDE"
                                                 )
                                             )
+                                        }
+                                    }
+                                    if (sermonSlides.size > 1) {
+                                        IconButton(
+                                            onClick = {
+                                                sermonSlides = sermonSlides.filterNot { it.id == slideDraft.id }
+                                                collapsedSlideIds = collapsedSlideIds - slideDraft.id
+                                                savedToast = false
+                                            },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(Icons.Default.DeleteOutline, contentDescription = "Remove Slide", tint = TextTertiary, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                            }
+                            AnimatedVisibility(
+                                visible = !isCollapsed,
+                                enter = expandVertically() + fadeIn(),
+                                exit = shrinkVertically() + fadeOut()
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = slideDraft.outline,
+                                        onValueChange = { v ->
+                                            sermonSlides = sermonSlides.map { if (it.id == slideDraft.id) it.copy(outline = v) else it }
+                                            savedToast = false
                                         },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
-                                    ) { Text("Points Only", fontSize = 11.5.sp) }
+                                        label = { Text("Outline Heading (optional)") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = slideDraft.keyPoints,
+                                        onValueChange = { v ->
+                                            sermonSlides = sermonSlides.map { if (it.id == slideDraft.id) it.copy(keyPoints = v) else it }
+                                            savedToast = false
+                                        },
+                                        label = { Text("Key Points") },
+                                        minLines = 3,
+                                        maxLines = 8,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        StagePrimaryPill("Show Live") {
+                                            if (hasOutline || hasPoints) {
+                                                persistActiveSermon()
+                                                onApply(
+                                                    VesperNative.publishDirect(
+                                                        slideDraft.outline.trim(),
+                                                        "",
+                                                        slideDraft.keyPoints.trim(),
+                                                        "SERMON_SLIDE"
+                                                    )
+                                                )
+                                            }
+                                        }
+                                        if (hasOutline && hasPoints) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    persistActiveSermon()
+                                                    onApply(
+                                                        VesperNative.publishDirect(
+                                                            "",
+                                                            "",
+                                                            slideDraft.keyPoints.trim(),
+                                                            "SERMON_SLIDE"
+                                                        )
+                                                    )
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
+                                            ) { Text("Points Only", fontSize = 11.5.sp) }
+                                        }
+                                    }
                                 }
                             }
                         }

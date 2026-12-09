@@ -301,8 +301,8 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
                             showTitle = false,
                             titleText = "",
                             bodyText = displayText,
-                            desiredTitlePx = vh * 0.050f * scale,
-                            desiredBodyPx = vh * 0.112f * scale,
+                            desiredTitlePx = vh * 0.044f * scale,
+                            desiredBodyPx = vh * 0.088f * scale,
                             bodyTypeface = boldTf,
                             lineMult = lineMult
                         )
@@ -318,8 +318,8 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
                             showTitle = showHeading,
                             titleText = heading,
                             bodyText = pageText,
-                            desiredTitlePx = vh * 0.052f * scale,
-                            desiredBodyPx = vh * 0.086f * scale,
+                            desiredTitlePx = vh * 0.044f * scale,
+                            desiredBodyPx = vh * 0.072f * scale,
                             bodyTypeface = bodyTf,
                             lineMult = lineMult
                         )
@@ -332,8 +332,8 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
                             showTitle = false,
                             titleText = "",
                             bodyText = pageText,
-                            desiredTitlePx = vh * 0.048f * scale,
-                            desiredBodyPx = vh * 0.092f * scale,
+                            desiredTitlePx = vh * 0.042f * scale,
+                            desiredBodyPx = vh * 0.076f * scale,
                             bodyTypeface = bodyTf,
                             lineMult = lineMult
                         )
@@ -348,8 +348,8 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
                             showTitle = true,
                             titleText = headerText,
                             bodyText = pageText,
-                            desiredTitlePx = vh * 0.048f * scale,
-                            desiredBodyPx = vh * 0.084f * scale,
+                            desiredTitlePx = vh * 0.042f * scale,
+                            desiredBodyPx = vh * 0.070f * scale,
                             bodyTypeface = bodyTf,
                             lineMult = lineMult
                         )
