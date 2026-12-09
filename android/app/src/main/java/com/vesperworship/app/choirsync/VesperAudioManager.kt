@@ -6,6 +6,7 @@ import android.media.MediaPlayer
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.sqrt
 import android.net.Uri
@@ -100,24 +101,30 @@ object VesperAudioManager {
             releasePrewarmed()
             val myGen = playbackGeneration.incrementAndGet()
             val eff = if (muted) 0f else volume
-            val mp = MediaPlayer().apply {
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build()
-                )
-                setDataSource(localPath)
-                setOnCompletionListener {
-                    if (playbackGeneration.get() == myGen) {
-                        onCompletion()
+            val mp = MediaPlayer()
+            try {
+                mp.apply {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    setDataSource(localPath)
+                    setOnCompletionListener {
+                        if (playbackGeneration.get() == myGen) {
+                            onCompletion()
+                        }
+                    }
+                    prepare()
+                    setVolume(eff, eff)
+                    if (startPosMs > 0 && startPosMs < duration) {
+                        seekAccurate(this, startPosMs)
                     }
                 }
-                prepare()
-                setVolume(eff, eff)
-                if (startPosMs > 0 && startPosMs < duration) {
-                    seekAccurate(this, startPosMs)
-                }
+            } catch (t: Throwable) {
+                runCatching { mp.release() }
+                throw t
             }
             prewarmedPlayer = mp
             prewarmedPath = localPath
@@ -246,7 +253,28 @@ object VesperAudioManager {
         return null
     }
 
+    private val durationCache = ConcurrentHashMap<String, Int>()
     private val onsetCache = ConcurrentHashMap<String, Long>()
+
+    fun probeDurationMs(path: String): Int {
+        if (path.isBlank()) return 0
+        val file = File(path)
+        if (!file.exists() || file.length() <= 0L) return 0
+        val cacheKey = "${file.absolutePath}:${file.length()}:${file.lastModified()}"
+        durationCache[cacheKey]?.let { return it }
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(file.absolutePath)
+            val raw = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toIntOrNull() ?: 0
+            val dur = raw.coerceAtLeast(0)
+            if (dur > 0) durationCache[cacheKey] = dur
+            dur
+        } catch (_: Throwable) {
+            0
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
 
     /**
      * Measures leading silence (first musical onset in ms) using MediaExtractor + MediaCodec PCM RMS.

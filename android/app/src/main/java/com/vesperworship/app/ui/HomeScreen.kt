@@ -507,9 +507,11 @@ fun VesperHomeScreen(
                 "• Fixed Android system Back button bypassing exit confirmation in ChoirSync and Worship Present, and guaranteed audio stops cleanly on exit.\n" +
                 "• Fixed a critical HDMI Projector Blackout crash (infinite recursion) and added high-res background downsampling + off-main-thread image copying in Worship Present.\n" +
                 "• Eliminated unsafe null force-unwraps across Worship Present, ChoirSync, and Offline Share dialogs.\n" +
+                "• Fixed ChoirSync Host player disappearing before playback or after Stop, and added pre-start seeking so you can cue any timestamp before pressing Start Sync.\n" +
+                "• Fixed a Start Sync / Stop race condition, offloaded Singer audio preparation off the main thread, and fixed missing auth token on Singer download-retry status.\n" +
                 "• Fixed ChoirSync multi-device stuttering, Host exit stop sync, and Interactive Tutorial bottom button clipping.\n\n" +
                 "IMPROVEMENTS\n" +
-                "• Upgraded the GCash Donation QR code to a crisp high-DPI 1024×1024 graphic for faster, cleaner scanning.\n" +
+                "• Restored the GCash Donation QR code directly from your original photo as a crisp nodpi PNG so InstaPay and QR modules scan cleanly without blur.\n" +
                 "• Tactile circular sliders, swipe-to-expand/collapse ChoirSync Host dock, and 1-tap Connect beside the Pairing Code.\n\n" +
                 "NEW FEATURES\n" +
                 "• First-Install Animated Interactive Tutorial with step-by-step guides for Worship Present, Library Audio, ChoirSync, and Offline QR Sharing."

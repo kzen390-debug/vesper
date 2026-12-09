@@ -311,6 +311,13 @@ object VesperUpdater {
             val safeName = release.apkName.replace(Regex("[^A-Za-z0-9._-]"), "_")
             val partFile = File(dir, "$safeName.part")
             val outFile = File(dir, safeName)
+            if (outFile.isFile && validateDownloadSize(outFile.length()) && verifyFileSha256(outFile, expectedSha256)) {
+                onProgress(1f)
+                withContext(Dispatchers.Main) {
+                    installApk(context, outFile)
+                }
+                return@runCatching
+            }
             if (partFile.exists()) partFile.delete()
 
             val activeConn = openTrustedConnection(
@@ -332,6 +339,7 @@ object VesperUpdater {
 
             val actualSha256: String
             var readTotal = 0L
+            var lastReportedPct = -1
             try {
                 val md = MessageDigest.getInstance("SHA-256")
                 activeConn.inputStream.use { input ->
@@ -346,7 +354,12 @@ object VesperUpdater {
                             }
                             md.update(buf, 0, n)
                             output.write(buf, 0, n)
-                            onProgress((readTotal.toFloat() / progressTotal.toFloat()).coerceIn(0f, 1f))
+                            val frac = (readTotal.toFloat() / progressTotal.toFloat()).coerceIn(0f, 1f)
+                            val pct = (frac * 100f).toInt()
+                            if (pct != lastReportedPct) {
+                                lastReportedPct = pct
+                                onProgress(frac)
+                            }
                         }
                         output.flush()
                     }

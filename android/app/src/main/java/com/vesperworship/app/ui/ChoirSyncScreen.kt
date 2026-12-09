@@ -309,7 +309,9 @@ fun ChoirSyncScreen(
                                             val musicalPos = (snap.startPositionMs + (hostNow - snap.startAtHostMs) - calMs).coerceAtLeast(0L)
                                             val targetPos = singerTrackOnsetMs + musicalPos
                                             lastScheduledStartMs = snap.startAtHostMs
-                                            val ok = VesperAudioManager.playTrack(path, startPosMs = (targetPos + 40L).toInt()) { listenerPlaying = false }
+                                            val ok = withContext(Dispatchers.IO) {
+                                                VesperAudioManager.playTrack(path, startPosMs = (targetPos + 40L).toInt()) { listenerPlaying = false }
+                                            }
                                             if (ok) {
                                                 listenerPlaying = true
                                                 listenerReadiness = "Playing"
@@ -319,7 +321,7 @@ fun ChoirSyncScreen(
                                     }
                                     .onFailure {
                                         listenerReadiness = "Assigned"
-                                        ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, "Assigned")
+                                        ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, "Assigned", authToken)
                                     }
                             } else {
                                 listenerReadiness = if (listenerPlaying) "Playing" else "Ready"
@@ -351,19 +353,25 @@ fun ChoirSyncScreen(
                                     while (SystemClock.elapsedRealtime() < deadline) { /* sub-10ms precision spin */ }
                                 }
                                 if (connectedHostIp == ip && remoteSession?.isPlaying == true) {
-                                    val ok = if (prewarmed) VesperAudioManager.startPrewarmed() else VesperAudioManager.playTrack(path, startPosMs = baseStartPos) { listenerPlaying = false }
+                                    val ok = if (prewarmed) VesperAudioManager.startPrewarmed() else withContext(Dispatchers.IO) {
+                                        VesperAudioManager.playTrack(path, startPosMs = baseStartPos) { listenerPlaying = false }
+                                    }
                                     listenerPlaying = ok
                                     if (ok) {
                                         lastDriftMs = 0L
                                         listenerReadiness = "Playing"
                                         ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, "Playing", authToken)
                                     }
+                                } else if (prewarmed) {
+                                    VesperAudioManager.stop()
                                 }
                             } else {
                                 // Already playing or immediate jump: start directly at Host's live musical position + singer onset
                                 val elapsedAfterStart = (hostNowMs - snap.startAtHostMs - calMs).coerceAtLeast(0L)
                                 val targetStartMs = (singerTrackOnsetMs + snap.startPositionMs + elapsedAfterStart + 45L).toInt()
-                                val ok = VesperAudioManager.playTrack(path, startPosMs = targetStartMs) { listenerPlaying = false }
+                                val ok = withContext(Dispatchers.IO) {
+                                    VesperAudioManager.playTrack(path, startPosMs = targetStartMs) { listenerPlaying = false }
+                                }
                                 listenerPlaying = ok
                                 if (ok) {
                                     lastDriftMs = 0L
@@ -474,9 +482,8 @@ fun ChoirSyncScreen(
             }
             delay(250)
         }
-        if (!VesperAudioManager.isLoaded()) {
+        if (!VesperAudioManager.isLoaded() && !isScrubbing) {
             playbackPosMs = 0
-            playbackDurMs = 0
         }
     }
 
@@ -600,6 +607,22 @@ fun ChoirSyncScreen(
                         song.keySignature.contains(q, ignoreCase = true) ||
                         song.lyrics.contains(q, ignoreCase = true) ||
                         song.tracks.any { it.label.contains(q, ignoreCase = true) || it.role.contains(q, ignoreCase = true) }
+                }
+            }
+
+            val activeMonitorTrack = activeSong?.tracks?.firstOrNull { it.role.equals(hostMonitorRole, ignoreCase = true) }
+                ?: activeSong?.tracks?.firstOrNull()
+
+            LaunchedEffect(activeSong?.id, activeMonitorTrack?.localPath, hostSyncPlaying) {
+                if (!hostSyncPlaying && !VesperAudioManager.isLoaded()) {
+                    val path = activeMonitorTrack?.localPath.orEmpty()
+                    val probed = if (path.isNotBlank()) withContext(Dispatchers.IO) { VesperAudioManager.probeDurationMs(path) } else 0
+                    playbackDurMs = probed
+                    if (probed == 0) {
+                        playbackPosMs = 0
+                    } else if (playbackPosMs > probed) {
+                        playbackPosMs = 0
+                    }
                 }
             }
 
@@ -1074,7 +1097,7 @@ fun ChoirSyncScreen(
                                                     }
                                                 }
                                             } else {
-                                                activeSong?.let { triggerHostSync(it) }
+                                                activeSong?.let { triggerHostSync(it, startMusicalPosMs = playbackPosMs.toLong().coerceAtLeast(0L)) }
                                             }
                                         },
                                         enabled = activeSong != null,
@@ -1089,11 +1112,12 @@ fun ChoirSyncScreen(
                                     if (hostSyncPlaying || state.choirSession.isPlaying) {
                                         IconButton(
                                             onClick = {
+                                                hostSyncJob?.cancel()
                                                 VesperAudioManager.stop()
                                                 hostSyncPlaying = false
                                                 hostPaused = false
+                                                isScrubbing = false
                                                 playbackPosMs = 0
-                                                playbackDurMs = 0
                                                 onApplyJson(VesperNative.setHostPlayback(false, 0L, 0L))
                                             },
                                             modifier = Modifier.size(34.dp)
@@ -1242,7 +1266,7 @@ fun ChoirSyncScreen(
 
                                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                                         Button(
-                                            onClick = { activeSong?.let { triggerHostSync(it) } },
+                                            onClick = { activeSong?.let { triggerHostSync(it, startMusicalPosMs = playbackPosMs.toLong().coerceAtLeast(0L)) } },
                                             enabled = activeSong != null,
                                             colors = ButtonDefaults.buttonColors(
                                                 containerColor = if (allReady) ChoirCobalt else StandbyAmber,
@@ -1260,11 +1284,12 @@ fun ChoirSyncScreen(
                                         }
                                         OutlinedButton(
                                             onClick = {
+                                                hostSyncJob?.cancel()
                                                 VesperAudioManager.stop()
                                                 hostSyncPlaying = false
                                                 hostPaused = false
+                                                isScrubbing = false
                                                 playbackPosMs = 0
-                                                playbackDurMs = 0
                                                 onApplyJson(VesperNative.setHostPlayback(false, 0L, 0L))
                                             },
                                             enabled = hostSyncPlaying || state.choirSession.isPlaying,
@@ -1276,15 +1301,17 @@ fun ChoirSyncScreen(
                                         }
                                     }
 
-                                    if (playbackDurMs > 0 || hostSyncPlaying) {
-                                        val displayPos = if (isScrubbing) (scrubFraction * playbackDurMs).toInt() else playbackPosMs
+                                    if (activeSong != null) {
+                                        val displayPos = if (isScrubbing && playbackDurMs > 0) (scrubFraction * playbackDurMs).toInt() else playbackPosMs
                                         fun applyHostSeek(targetMs: Int) {
                                             val clamped = targetMs.coerceIn(0, playbackDurMs.coerceAtLeast(0))
-                                            VesperAudioManager.seekTo(clamped)
                                             playbackPosMs = clamped
-                                            if (isHosting && state.choirSession.isPlaying && !isLocalPreview) {
-                                                val musicalPos = (clamped.toLong() - hostTrackOnsetMs).coerceAtLeast(0L)
-                                                onApplyJson(VesperNative.setHostPlayback(true, System.currentTimeMillis(), musicalPos))
+                                            if (VesperAudioManager.isLoaded()) {
+                                                VesperAudioManager.seekTo(clamped)
+                                                if (isHosting && state.choirSession.isPlaying && !isLocalPreview) {
+                                                    val musicalPos = (clamped.toLong() - hostTrackOnsetMs).coerceAtLeast(0L)
+                                                    onApplyJson(VesperNative.setHostPlayback(true, System.currentTimeMillis(), musicalPos))
+                                                }
                                             }
                                         }
                                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1335,33 +1362,52 @@ fun ChoirSyncScreen(
                                                     ) {
                                                         Icon(Icons.Default.SkipPrevious, contentDescription = "Previous Song", tint = if (state.choirSongs.size > 1) TextPrimary else TextTertiary, modifier = Modifier.size(20.dp))
                                                     }
-                                                    IconButton(onClick = { applyHostSeek(VesperAudioManager.seekBy(-10_000)) }, modifier = Modifier.size(32.dp)) {
-                                                        Icon(Icons.Default.Replay10, contentDescription = "Back 10s", tint = TextPrimary, modifier = Modifier.size(20.dp))
+                                                    IconButton(
+                                                        onClick = {
+                                                            val target = if (VesperAudioManager.isLoaded()) VesperAudioManager.seekBy(-10_000) else (playbackPosMs - 10_000)
+                                                            applyHostSeek(target)
+                                                        },
+                                                        enabled = playbackDurMs > 0,
+                                                        modifier = Modifier.size(32.dp)
+                                                    ) {
+                                                        Icon(Icons.Default.Replay10, contentDescription = "Back 10s", tint = if (playbackDurMs > 0) TextPrimary else TextTertiary, modifier = Modifier.size(20.dp))
                                                     }
                                                     IconButton(
                                                         onClick = {
-                                                            val nowPlaying = VesperAudioManager.togglePause()
-                                                            hostPaused = !nowPlaying
-                                                            if (isHosting && !isLocalPreview) {
-                                                                if (nowPlaying) {
-                                                                    val pos = (VesperAudioManager.currentPositionMs().toLong() - hostTrackOnsetMs).coerceAtLeast(0L)
-                                                                    onApplyJson(VesperNative.setHostPlayback(true, System.currentTimeMillis(), pos))
-                                                                } else {
-                                                                    onApplyJson(VesperNative.setHostPlayback(false, 0L, playbackPosMs.toLong()))
+                                                            if (hostSyncPlaying && VesperAudioManager.isLoaded()) {
+                                                                val nowPlaying = VesperAudioManager.togglePause()
+                                                                hostPaused = !nowPlaying
+                                                                if (isHosting && !isLocalPreview) {
+                                                                    if (nowPlaying) {
+                                                                        val pos = (VesperAudioManager.currentPositionMs().toLong() - hostTrackOnsetMs).coerceAtLeast(0L)
+                                                                        onApplyJson(VesperNative.setHostPlayback(true, System.currentTimeMillis(), pos))
+                                                                    } else {
+                                                                        onApplyJson(VesperNative.setHostPlayback(false, 0L, playbackPosMs.toLong()))
+                                                                    }
                                                                 }
+                                                            } else {
+                                                                triggerHostSync(activeSong, startMusicalPosMs = playbackPosMs.toLong().coerceAtLeast(0L))
                                                             }
                                                         },
+                                                        enabled = activeMonitorTrack != null,
                                                         modifier = Modifier.size(36.dp)
                                                     ) {
                                                         Icon(
-                                                            if (hostPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                                                            contentDescription = if (hostPaused) "Resume" else "Pause",
+                                                            if (hostSyncPlaying && !hostPaused) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                                            contentDescription = if (hostSyncPlaying && !hostPaused) "Pause" else "Play",
                                                             tint = ChoirCobalt,
                                                             modifier = Modifier.size(22.dp)
                                                         )
                                                     }
-                                                    IconButton(onClick = { applyHostSeek(VesperAudioManager.seekBy(10_000)) }, modifier = Modifier.size(32.dp)) {
-                                                        Icon(Icons.Default.Forward10, contentDescription = "Forward 10s", tint = TextPrimary, modifier = Modifier.size(20.dp))
+                                                    IconButton(
+                                                        onClick = {
+                                                            val target = if (VesperAudioManager.isLoaded()) VesperAudioManager.seekBy(10_000) else (playbackPosMs + 10_000)
+                                                            applyHostSeek(target)
+                                                        },
+                                                        enabled = playbackDurMs > 0,
+                                                        modifier = Modifier.size(32.dp)
+                                                    ) {
+                                                        Icon(Icons.Default.Forward10, contentDescription = "Forward 10s", tint = if (playbackDurMs > 0) TextPrimary else TextTertiary, modifier = Modifier.size(20.dp))
                                                     }
                                                     IconButton(
                                                         onClick = { switchHostSong(1) },

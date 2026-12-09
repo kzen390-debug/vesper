@@ -223,12 +223,17 @@ object LocalApkShareServer {
                     }
                     continue
                 }
-                workers.execute {
-                    try {
-                        handleClient(client, apkFile, token, expiresAt)
-                    } finally {
-                        sessionPermits.release()
+                try {
+                    workers.execute {
+                        try {
+                            handleClient(client, apkFile, token, expiresAt)
+                        } finally {
+                            sessionPermits.release()
+                        }
                     }
+                } catch (_: Throwable) {
+                    sessionPermits.release()
+                    runCatching { client.close() }
                 }
             }
         }

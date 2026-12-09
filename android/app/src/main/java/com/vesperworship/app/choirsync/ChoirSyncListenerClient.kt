@@ -365,7 +365,8 @@ object ChoirSyncListenerClient {
             requireLanHost(hostIp)
             val tracksDir = File(context.filesDir, "tracks").apply { mkdirs() }
             val cacheKey = if (track.sha256.isNotBlank()) track.sha256 else track.id
-            val finalFile = File(tracksDir, "${cacheKey.replace(Regex("[^A-Za-z0-9._-]"), "_")}.audio")
+            val safeCacheKey = cacheKey.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val finalFile = File(tracksDir, "$safeCacheKey.audio")
             if (finalFile.exists() && finalFile.length() > 16) {
                 if (track.sha256.isBlank() || sha256Hex(finalFile) == track.sha256) {
                     return@runCatching finalFile.absolutePath
@@ -373,8 +374,9 @@ object ChoirSyncListenerClient {
                 finalFile.delete()
             }
 
-            val partFile = File(tracksDir, "${cacheKey}.part")
-            val conn = (URL("http://$hostIp:$port/api/track/${track.id}").openConnection() as HttpURLConnection).apply {
+            val partFile = File(tracksDir, "$safeCacheKey.part")
+            val encodedTrackId = URLEncoder.encode(track.id, "UTF-8")
+            val conn = (URL("http://$hostIp:$port/api/track/$encodedTrackId").openConnection() as HttpURLConnection).apply {
                 connectTimeout = 8_000
                 readTimeout = 25_000
                 setRequestProperty("User-Agent", "Vesper-Singer/2.2")

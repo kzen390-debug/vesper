@@ -56,6 +56,7 @@ import com.vesperworship.app.ui.theme.SlateElevated
 import com.vesperworship.app.ui.theme.TextPrimary
 import com.vesperworship.app.ui.theme.TextSecondary
 import com.vesperworship.app.ui.theme.VesperTheme
+import com.vesperworship.app.updater.LocalApkShareServer
 import com.vesperworship.app.updater.ReleaseInfo
 import com.vesperworship.app.updater.VesperUpdater
 import kotlinx.coroutines.Dispatchers
@@ -106,15 +107,18 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun attachExternalDisplay() {
+        if (isFinishing || isDestroyed) return
         val displays = displayManager.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
         if (displays.isNotEmpty()) {
             if (projector == null || projector?.display?.displayId != displays[0].displayId) {
-                projector?.dismiss()
-                projector = VesperProjector(this, displays[0]).also { it.show() }
+                runCatching { projector?.dismiss() }
+                projector = runCatching {
+                    VesperProjector(this, displays[0]).also { it.show() }
+                }.getOrNull()
             }
             syncProjector(latestState)
         } else {
-            projector?.dismiss()
+            runCatching { projector?.dismiss() }
             projector = null
         }
     }
@@ -143,8 +147,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         VesperAudioManager.stop()
-        displayManager.unregisterDisplayListener(displayListener)
-        projector?.dismiss()
+        LocalApkShareServer.stop()
+        runCatching { displayManager.unregisterDisplayListener(displayListener) }
+        runCatching { projector?.dismiss() }
+        projector = null
         super.onDestroy()
     }
 }
@@ -241,6 +247,7 @@ private fun VesperAppShell(
                         }
                     },
                     onDownloadUpdate = { rel ->
+                        if (downloadProgress != null) return@VesperHomeScreen
                         scope.launch {
                             downloadProgress = 0f
                             updateStatus = "Downloading ${rel.apkName}..."
