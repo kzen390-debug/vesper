@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import android.graphics.BitmapFactory
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -131,6 +132,10 @@ fun WorshipPresentScreen(
 
     fun requestLeave() {
         if (outputActive) confirmExit = true else onBackHome()
+    }
+
+    BackHandler(enabled = outputActive) {
+        confirmExit = true
     }
 
     VesperAmbientBackground(accent = WorshipGold) {
@@ -580,7 +585,16 @@ private fun StagePreviewCanvas(state: VesperUiState) {
         if (state.customBgPath.isBlank()) null
         else runCatching {
             val f = File(state.customBgPath)
-            if (f.exists()) BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() else null
+            if (!f.exists()) return@runCatching null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(f.absolutePath, bounds)
+            var sample = 1
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            while (maxDim / sample > 1280) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample.coerceAtLeast(1) }
+            BitmapFactory.decodeFile(f.absolutePath, opts)?.asImageBitmap()
         }.getOrNull()
     }
 
@@ -2136,6 +2150,9 @@ private fun ThemesOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
                     dest.outputStream().use { output -> input.copyTo(output) }
                 }
                 if (dest.exists() && dest.length() > 0L) {
+                    context.filesDir.listFiles { f ->
+                        f.name.startsWith("custom_stage_bg_") && f.name != dest.name
+                    }?.forEach { runCatching { it.delete() } }
                     onApply(VesperNative.setCustomBgPath(dest.absolutePath))
                 }
             }
@@ -2164,7 +2181,11 @@ private fun ThemesOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
                         }
                         if (state.customBgPath.isNotBlank()) {
                             OutlinedButton(
-                                onClick = { onApply(VesperNative.setCustomBgPath("")) },
+                                onClick = {
+                                    context.filesDir.listFiles { f -> f.name.startsWith("custom_stage_bg_") }
+                                        ?.forEach { runCatching { it.delete() } }
+                                    onApply(VesperNative.setCustomBgPath(""))
+                                },
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                             ) { Text("Clear Background", fontSize = 12.sp) }
                         }

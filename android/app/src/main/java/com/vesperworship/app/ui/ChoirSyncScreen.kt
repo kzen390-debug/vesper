@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -483,6 +484,16 @@ fun ChoirSyncScreen(
 
     fun requestLeave() {
         if (isBusy) confirmExit = true else onBackHome()
+    }
+
+    BackHandler(enabled = isBusy) {
+        confirmExit = true
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            VesperAudioManager.stop()
+        }
     }
 
     val isHosting = state.choirSession.mode == "HOST"

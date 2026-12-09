@@ -503,15 +503,15 @@ fun VesperHomeScreen(
         "announcements" -> InfoDialog(
             title = "What's New in v${BuildConfig.VERSION_NAME}",
             body = "BUG FIXES\n" +
-                "• Fixed ChoirSync multi-device stuttering & drift across 3+ connected devices using jitter-filtered drift smoothing, staggered polling, TCP_NODELAY, and 48 concurrent worker threads.\n" +
-                "• Fixed ChoirSync Host exit leaving lagging singer devices playing alone — exiting now broadcasts an explicit stop to all devices cleanly before closing.\n" +
-                "• Fixed Interactive Tutorial bottom buttons clipping behind the Android navigation bar on tall/gesture screens.\n\n" +
+                "• Fixed a Worship Present slider bug where dragging Line Spacing could revert Font Family, Weight, or Alignment settings, and improved edge-to-edge circular slider touch accuracy.\n" +
+                "• Fixed Android system Back button bypassing exit confirmation in ChoirSync and Worship Present, and guaranteed audio stops cleanly on exit.\n" +
+                "• Fixed custom stage background memory usage and leftover image cleanup when changing or clearing Worship Present backgrounds.\n" +
+                "• Fixed ChoirSync multi-device stuttering, Host exit stop sync, and Interactive Tutorial bottom button clipping.\n\n" +
                 "IMPROVEMENTS\n" +
-                "• Added a direct Connect button right beside the 6-digit Pairing Code in Join as Singer for instant pairing.\n" +
-                "• Replaced Material line slider thumbs with smooth circular thumbs that expand when pressed across ChoirSync and Worship Present.\n" +
-                "• Upgraded ChoirSync Host controller dock to gesture-driven swipe up/down expand & collapse with a clean drag handle, and removed the icon from Start Sync.\n\n" +
+                "• Upgraded the GCash Donation QR code to a crisp high-DPI 1024×1024 graphic for faster, cleaner scanning.\n" +
+                "• Tactile circular sliders, swipe-to-expand/collapse ChoirSync Host dock, and 1-tap Connect beside the Pairing Code.\n\n" +
                 "NEW FEATURES\n" +
-                "• First-Launch Onboarding: Animated Interactive Tutorials now appear automatically on fresh installs and remain accessible anytime in Settings."
+                "• First-Install Animated Interactive Tutorial with step-by-step guides for Worship Present, Library Audio, ChoirSync, and Offline QR Sharing."
         ) { activeModal = null }
 
         "updates" -> AlertDialog(

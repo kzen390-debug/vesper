@@ -723,6 +723,7 @@ fun VesperCircleSlider(
     val span = (valueRange.endInclusive - valueRange.start).takeIf { it > 0f } ?: 1f
     val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
     var pressed by remember { mutableStateOf(false) }
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
 
     val thumbRadius by animateDpAsState(
         targetValue = if (pressed) 11.5.dp else 7.dp,
@@ -740,9 +741,10 @@ fun VesperCircleSlider(
         label = "circleSliderTrack"
     )
 
-    fun dispatch(frac: Float) {
-        val clamped = frac.coerceIn(0f, 1f)
-        onValueChange(valueRange.start + clamped * span)
+    fun dispatchAt(xPx: Float, widthPx: Float, padXPx: Float) {
+        val usable = (widthPx - padXPx * 2f).coerceAtLeast(1f)
+        val clamped = ((xPx - padXPx) / usable).coerceIn(0f, 1f)
+        currentOnValueChange(valueRange.start + clamped * span)
     }
 
     Box(
@@ -751,10 +753,11 @@ fun VesperCircleSlider(
             .height(34.dp)
             .pointerInput(enabled, valueRange) {
                 if (!enabled) return@pointerInput
+                val padXPx = 12.dp.toPx()
                 detectTapGestures(
                     onPress = { offset ->
                         pressed = true
-                        dispatch(offset.x / size.width.toFloat())
+                        dispatchAt(offset.x, size.width.toFloat(), padXPx)
                         tryAwaitRelease()
                         pressed = false
                     }
@@ -762,16 +765,17 @@ fun VesperCircleSlider(
             }
             .pointerInput(enabled, valueRange) {
                 if (!enabled) return@pointerInput
+                val padXPx = 12.dp.toPx()
                 detectHorizontalDragGestures(
                     onDragStart = { offset ->
                         pressed = true
-                        dispatch(offset.x / size.width.toFloat())
+                        dispatchAt(offset.x, size.width.toFloat(), padXPx)
                     },
                     onDragEnd = { pressed = false },
                     onDragCancel = { pressed = false },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
-                        dispatch(change.position.x / size.width.toFloat())
+                        dispatchAt(change.position.x, size.width.toFloat(), padXPx)
                     }
                 )
             },
