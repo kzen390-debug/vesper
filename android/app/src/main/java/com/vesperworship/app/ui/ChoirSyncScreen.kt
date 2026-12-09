@@ -178,7 +178,7 @@ fun ChoirSyncScreen(
 
     // Combined fast LAN Subnet + UDP scan helper for Singers
     suspend fun runEnhancedWifiScan(silent: Boolean = false): List<DiscoveredHostUi> {
-        if (isScanningWifi) return discoveredMerged
+        if (isScanningWifi) return (state.choirSession.discoveredHosts + subnetHosts).distinctBy { it.hostIp }
         isScanningWifi = true
         if (!silent) statusBanner = "Scanning Wi-Fi & Hotspot for ChoirSync Host..."
         return try {
