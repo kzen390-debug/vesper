@@ -41,6 +41,8 @@ import androidx.compose.ui.platform.LocalDensity
 import org.json.JSONArray
 import org.json.JSONObject
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
 import com.vesperworship.app.choirsync.OnlineSongResult
 import com.vesperworship.app.choirsync.OnlineSongsClient
 import com.vesperworship.app.choirsync.VesperAudioManager
@@ -606,31 +608,104 @@ private fun StagePreviewCanvas(state: VesperUiState) {
             )
     ) {
         val density = LocalDensity.current
+        val textMeasurer = rememberTextMeasurer()
         val canvasH = maxHeight.value.coerceAtLeast(120f)
         val canvasHPx = constraints.maxHeight.toFloat().coerceAtLeast(120f)
+        val canvasWPx = constraints.maxWidth.toFloat().coerceAtLeast(160f)
+        val availWPx = (canvasWPx * 0.88f).toInt().coerceAtLeast(80)
+        val availHPx = (canvasHPx * 0.88f).toInt().coerceAtLeast(60)
         // Exact 1:1 pixel-ratio mirror of VesperProjector (HDMI) & LAN Receiver (independent of system fontScale)
         val desiredBodyPx = when {
-            isTitleSlide -> canvasHPx * 0.088f * scaleFactor
+            isTitleSlide -> canvasHPx * 0.080f * scaleFactor
             isSermonSlide -> canvasHPx * 0.072f * scaleFactor
             isLyricsOnlySlide -> canvasHPx * 0.076f * scaleFactor
             else -> canvasHPx * 0.070f * scaleFactor
-        }.coerceIn(12f, canvasHPx * 0.24f)
-        val desiredTitlePx = (canvasHPx * (if (isSermonSlide) 0.044f else 0.042f) * scaleFactor).coerceIn(10f, canvasHPx * 0.14f)
+        }.coerceIn(10f, canvasHPx * 0.26f)
+        val desiredTitlePx = (canvasHPx * (if (isSermonSlide) 0.044f else 0.042f) * scaleFactor).coerceIn(9f, canvasHPx * 0.14f)
 
-        var shrinkMult by remember(
+        // Deterministic binary-search fit: strictly monotonic as Presentation Scale moves 70% -> 160% (never shrinks backward!)
+        val liveBodyText = if (isTitleSlide) pageText.ifBlank { slide?.title.orEmpty() } else pageText
+        val liveHeaderText = when {
+            isTitleSlide || isLyricsOnlySlide -> ""
+            isSermonSlide -> slide?.title.orEmpty().trim()
+            else -> {
+                val t = slide?.title.orEmpty()
+                val sub = slide?.subtitle.orEmpty()
+                if (sub.isNotBlank()) "$t · $sub" else t
+            }
+        }
+        val bodyWeight = if (isTitleSlide) FontWeight.Bold else fontWeight
+        val shrinkMult = remember(
             state.liveStatus,
-            slide?.title,
-            slide?.subtitle,
-            pageText,
-            slide?.currentPage,
-            state.scalePercent,
-            state.fontFamily,
-            state.fontWeight,
-            state.lineSpacingPct
-        ) { mutableFloatStateOf(1f) }
+            liveBodyText,
+            liveHeaderText,
+            desiredBodyPx,
+            desiredTitlePx,
+            availWPx,
+            availHPx,
+            fontFamily,
+            bodyWeight,
+            lineSpacingMult
+        ) {
+            if (state.liveStatus != "LIVE" || liveBodyText.isBlank()) {
+                1f
+            } else {
+                val titleGapPx = if (liveHeaderText.isNotBlank()) (canvasHPx * 0.025f).toInt() else 0
+                fun fits(mult: Float): Boolean {
+                    val bPx = (desiredBodyPx * mult).coerceAtLeast(9f)
+                    val tPx = (desiredTitlePx * mult).coerceAtLeast(8f)
+                    val bSp = with(density) { bPx.toSp() }
+                    val bLh = with(density) { (bPx * lineSpacingMult).toSp() }
+                    val tSp = with(density) { tPx.toSp() }
+                    val tLh = with(density) { (tPx * 1.2f).toSp() }
+                    val tH = if (liveHeaderText.isNotBlank()) {
+                        textMeasurer.measure(
+                            text = liveHeaderText,
+                            style = TextStyle(
+                                fontFamily = FontFamily.SansSerif,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = tSp,
+                                lineHeight = tLh,
+                                textAlign = textAlign
+                            ),
+                            constraints = Constraints(maxWidth = availWPx)
+                        ).size.height + titleGapPx
+                    } else 0
+                    val bRes = textMeasurer.measure(
+                        text = liveBodyText,
+                        style = TextStyle(
+                            fontFamily = fontFamily,
+                            fontWeight = bodyWeight,
+                            fontSize = bSp,
+                            lineHeight = bLh,
+                            textAlign = textAlign
+                        ),
+                        constraints = Constraints(maxWidth = availWPx)
+                    )
+                    return (tH + bRes.size.height) <= availHPx
+                }
+                if (fits(1f)) {
+                    1f
+                } else {
+                    var lo = 0.25f
+                    var hi = 1f
+                    var best = 0.25f
+                    for (i in 0 until 12) {
+                        val mid = (lo + hi) * 0.5f
+                        if (fits(mid)) {
+                            best = mid
+                            lo = mid
+                        } else {
+                            hi = mid
+                        }
+                    }
+                    best
+                }
+            }
+        }
 
-        val effectiveBodyPx = (desiredBodyPx * shrinkMult).coerceAtLeast(10f)
-        val effectiveTitlePx = (desiredTitlePx * shrinkMult).coerceAtLeast(9f)
+        val effectiveBodyPx = (desiredBodyPx * shrinkMult).coerceAtLeast(9f)
+        val effectiveTitlePx = (desiredTitlePx * shrinkMult).coerceAtLeast(8f)
         val effectiveBodySp = with(density) { effectiveBodyPx.toSp() }
         val effectiveBodyLineHeight = with(density) { (effectiveBodyPx * lineSpacingMult).toSp() }
         val effectiveTitleSp = with(density) { effectiveTitlePx.toSp() }
@@ -707,11 +782,6 @@ private fun StagePreviewCanvas(state: VesperUiState) {
                                     textAlign = textAlign,
                                     softWrap = true,
                                     overflow = TextOverflow.Clip,
-                                    onTextLayout = { res ->
-                                        if (res.hasVisualOverflow && shrinkMult > 0.35f) {
-                                            shrinkMult = (shrinkMult * 0.90f).coerceAtLeast(0.35f)
-                                        }
-                                    },
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }
@@ -740,11 +810,6 @@ private fun StagePreviewCanvas(state: VesperUiState) {
                                     textAlign = textAlign,
                                     softWrap = true,
                                     overflow = TextOverflow.Clip,
-                                    onTextLayout = { res ->
-                                        if (res.hasVisualOverflow && shrinkMult > 0.35f) {
-                                            shrinkMult = (shrinkMult * 0.90f).coerceAtLeast(0.35f)
-                                        }
-                                    },
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }
@@ -759,11 +824,6 @@ private fun StagePreviewCanvas(state: VesperUiState) {
                                     textAlign = textAlign,
                                     softWrap = true,
                                     overflow = TextOverflow.Clip,
-                                    onTextLayout = { res ->
-                                        if (res.hasVisualOverflow && shrinkMult > 0.35f) {
-                                            shrinkMult = (shrinkMult * 0.90f).coerceAtLeast(0.35f)
-                                        }
-                                    },
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }
@@ -792,11 +852,6 @@ private fun StagePreviewCanvas(state: VesperUiState) {
                                     textAlign = textAlign,
                                     softWrap = true,
                                     overflow = TextOverflow.Clip,
-                                    onTextLayout = { res ->
-                                        if (res.hasVisualOverflow && shrinkMult > 0.35f) {
-                                            shrinkMult = (shrinkMult * 0.90f).coerceAtLeast(0.35f)
-                                        }
-                                    },
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }
@@ -1710,14 +1765,17 @@ private fun SongsOperatorTab(state: VesperUiState, onApply: (String) -> Unit, is
     val localSongKeySet = remember(state.hymns) { state.hymns.map { "${it.title.trim().lowercase()}|${it.author.trim().lowercase()}" }.toSet() }
     var savedOnlineIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
+    var onlineArtist by remember { mutableStateOf("") }
+
     fun runOnlineSearch() {
         val q = onlineQuery.trim()
-        if (q.isEmpty()) return
+        val a = onlineArtist.trim()
+        if (q.isEmpty() && a.isEmpty()) return
         onlineLoading = true
         onlineError = null
         onlineSearched = true
         scope.launch {
-            OnlineSongsClient.searchSongs(q)
+            OnlineSongsClient.searchSongs(q, a)
                 .onSuccess { list -> onlineResults = list }
                 .onFailure { err ->
                     onlineResults = emptyList()
@@ -1907,6 +1965,38 @@ private fun SongsOperatorTab(state: VesperUiState, onApply: (String) -> Unit, is
                 }
                 StagePrimaryPill(if (onlineLoading) "..." else "Search") {
                     if (!onlineLoading) runOnlineSearch()
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(36.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xB8111620))
+                    .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.PersonOutline, contentDescription = null, tint = TextTertiary, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(8.dp))
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (onlineArtist.isEmpty()) {
+                        Text("Author / Artist (optional)...", color = TextTertiary, fontSize = 12.sp)
+                    }
+                    BasicTextField(
+                        value = onlineArtist,
+                        onValueChange = { onlineArtist = it },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { if (!onlineLoading) runOnlineSearch() }),
+                        textStyle = TextStyle(color = TextPrimary, fontSize = 12.5.sp),
+                        cursorBrush = SolidColor(StageChampagne),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (onlineArtist.isNotEmpty()) {
+                    Icon(Icons.Default.Close, contentDescription = "Clear", tint = TextSecondary, modifier = Modifier.size(14.dp).clickable { onlineArtist = "" })
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -3119,6 +3209,7 @@ private fun ChoirSyncLibraryTab(state: VesperUiState, onApply: (String) -> Unit)
         val libScope = rememberCoroutineScope()
         var text by remember(song.id) { mutableStateOf(OnlineSongsClient.stripLrcTimestamps(song.lyrics).trim()) }
         var lyrQuery by remember(song.id) { mutableStateOf(song.title) }
+        var lyrArtist by remember(song.id) { mutableStateOf("") }
         var lyrResults by remember { mutableStateOf<List<OnlineSongResult>>(emptyList()) }
         var lyrFetching by remember { mutableStateOf(false) }
         var lyrMsg by remember { mutableStateOf<String?>(null) }
@@ -3128,27 +3219,27 @@ private fun ChoirSyncLibraryTab(state: VesperUiState, onApply: (String) -> Unit)
             title = { Text("ChoirSync Lyrics • ${song.title}", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp) },
             text = {
                 Column(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 450.dp).verticalScroll(rememberScrollState()),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedTextField(
                             value = lyrQuery,
                             onValueChange = { lyrQuery = it },
-                            label = { Text("Search Online Lyrics", fontSize = 12.sp) },
+                            label = { Text("Song Title", fontSize = 12.sp) },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
                         Button(
-                            enabled = !lyrFetching && lyrQuery.isNotBlank(),
+                            enabled = !lyrFetching && (lyrQuery.isNotBlank() || lyrArtist.isNotBlank()),
                             onClick = {
                                 lyrFetching = true
                                 lyrMsg = null
                                 libScope.launch {
-                                    OnlineSongsClient.searchSongs(lyrQuery)
+                                    OnlineSongsClient.searchSongs(lyrQuery, lyrArtist)
                                         .onSuccess { list ->
                                             lyrResults = list
-                                            lyrMsg = if (list.isEmpty()) "No online lyrics found for '$lyrQuery'" else "${list.size} matches — tap to load"
+                                            lyrMsg = if (list.isEmpty()) "No lyrics found for '$lyrQuery'" else "${list.size} matches found — scroll & tap to load"
                                         }
                                         .onFailure { err -> lyrMsg = "Search failed: ${err.message ?: "offline"}" }
                                     lyrFetching = false
@@ -3157,11 +3248,25 @@ private fun ChoirSyncLibraryTab(state: VesperUiState, onApply: (String) -> Unit)
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
                         ) { Text(if (lyrFetching) "..." else "Fetch", fontSize = 12.sp) }
                     }
+                    OutlinedTextField(
+                        value = lyrArtist,
+                        onValueChange = { lyrArtist = it },
+                        label = { Text("Author / Artist (optional)", fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     lyrMsg?.let { Text(it, color = ChoirCobalt, fontSize = 11.5.sp) }
                     if (lyrResults.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            lyrResults.take(4).forEach { res ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 220.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            lyrResults.forEach { res ->
                                 val cleanFetched = OnlineSongsClient.formatLyricsIntoStanzas(res.plainLyrics.ifBlank { res.syncedLyrics })
+                                val firstLine = cleanFetched.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
                                     color = SlateElevated,
@@ -3176,6 +3281,9 @@ private fun ChoirSyncLibraryTab(state: VesperUiState, onApply: (String) -> Unit)
                                         Column(Modifier.weight(1f)) {
                                             Text(res.title, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             Text(res.artist.ifBlank { "Unknown Artist" }, color = TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            if (firstLine.isNotBlank()) {
+                                                Text(firstLine, color = TextTertiary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
                                         }
                                         Text("Load", color = ChoirCobalt, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                     }

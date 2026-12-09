@@ -9,6 +9,10 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.roundToLong
 import kotlin.math.sqrt
 import android.net.Uri
 import android.os.Build
@@ -434,10 +438,10 @@ object VesperAudioManager {
                     var sawInputEos = false
                     var onsetMs = 0L
                     var consecutiveLoud = 0
-                    val maxScanUs = 6_500_000L // scan at most first 6.5s
-                    val rmsThreshold = 520.0   // ~ -36 dBFS on 16-bit PCM
+                    val maxScanUs = 15_500_000L // scan up to first 15.5s for leading silence
+                    val rmsThreshold = 420.0    // ~ -38 dBFS on 16-bit PCM
 
-                    for (iter in 0 until 450) {
+                    for (iter in 0 until 1200) {
                         if (!sawInputEos) {
                             val inIdx = codec.dequeueInputBuffer(5_000)
                             if (inIdx >= 0) {
@@ -493,7 +497,7 @@ object VesperAudioManager {
                             break
                         }
                     }
-                    onsetMs.coerceIn(0L, 6_000L)
+                    onsetMs.coerceIn(0L, 15_000L)
                 } finally {
                     runCatching { codec.stop() }
                     runCatching { codec.release() }
@@ -505,5 +509,320 @@ object VesperAudioManager {
 
         onsetCache[cacheKey] = detected
         return detected
+    }
+
+    data class PartSyncResult(
+        val offsetsMs: Map<String, Long>,
+        val referenceRole: String,
+        val trimmedSilenceMs: Long,
+        val confidences: Map<String, Float>,
+        val summary: String
+    )
+
+    /**
+     * Decodes up to [maxDurationSec] seconds of an audio file into a 10 ms (100 Hz) RMS energy envelope.
+     * Used for offline multi-part cross-correlation alignment (Full Mix, Soprano, Alto, Tenor, Bass, Accompaniment).
+     */
+    fun extractEnvelope10ms(path: String, maxDurationSec: Int = 45): FloatArray {
+        if (path.isBlank()) return FloatArray(0)
+        val file = File(path)
+        if (!file.exists() || file.length() <= 0L) return FloatArray(0)
+        val maxFrames = maxDurationSec * 100
+        val maxUs = maxDurationSec * 1_000_000L
+
+        return runCatching {
+            val extractor = MediaExtractor()
+            try {
+                extractor.setDataSource(path)
+                var audioTrack = -1
+                var format: MediaFormat? = null
+                for (i in 0 until extractor.trackCount) {
+                    val f = extractor.getTrackFormat(i)
+                    val mime = f.getString(MediaFormat.KEY_MIME) ?: continue
+                    if (mime.startsWith("audio/")) {
+                        audioTrack = i
+                        format = f
+                        break
+                    }
+                }
+                if (audioTrack < 0 || format == null) return@runCatching FloatArray(0)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: return@runCatching FloatArray(0)
+                var sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 44100
+                var channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 2
+                extractor.selectTrack(audioTrack)
+                val codec = MediaCodec.createDecoderByType(mime)
+                try {
+                    codec.configure(format, null, null, 0)
+                    codec.start()
+                    val info = MediaCodec.BufferInfo()
+                    val sumSq = DoubleArray(maxFrames)
+                    val counts = IntArray(maxFrames)
+                    var maxBin = 0
+                    var sawInputEos = false
+                    var iter = 0
+                    val maxIter = maxDurationSec * 140
+
+                    while (iter < maxIter) {
+                        iter++
+                        if (!sawInputEos) {
+                            val inIdx = codec.dequeueInputBuffer(5_000)
+                            if (inIdx >= 0) {
+                                val buf = codec.getInputBuffer(inIdx)
+                                if (buf != null) {
+                                    val sampleSize = extractor.readSampleData(buf, 0)
+                                    val pts = extractor.sampleTime
+                                    if (sampleSize < 0 || pts > maxUs) {
+                                        codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                        sawInputEos = true
+                                    } else {
+                                        codec.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
+                                        extractor.advance()
+                                    }
+                                }
+                            }
+                        }
+                        val outIdx = codec.dequeueOutputBuffer(info, 5_000)
+                        if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                            val outFmt = codec.outputFormat
+                            if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                                sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+                            }
+                            if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                                channels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+                            }
+                        } else if (outIdx >= 0) {
+                            val outBuf = codec.getOutputBuffer(outIdx)
+                            if (outBuf != null && info.size >= 2) {
+                                outBuf.position(info.offset)
+                                outBuf.limit(info.offset + info.size)
+                                val shortBuf = outBuf.asShortBuffer()
+                                val totalShorts = shortBuf.remaining()
+                                val frameCount = totalShorts / channels
+                                val baseMs = info.presentationTimeUs / 1000.0
+                                val msPerFrame = 1000.0 / sampleRate.toDouble()
+                                // Subsample every 4th PCM frame for speed (~11 kHz effective, plenty for 10ms envelope)
+                                val step = 4
+                                var fIdx = 0
+                                while (fIdx < frameCount) {
+                                    val bin = ((baseMs + fIdx * msPerFrame) / 10.0).toInt()
+                                    if (bin in 0 until maxFrames) {
+                                        val s0 = shortBuf.get(fIdx * channels).toDouble()
+                                        val sampleVal = if (channels >= 2) {
+                                            0.5 * (s0 + shortBuf.get(fIdx * channels + 1).toDouble())
+                                        } else s0
+                                        sumSq[bin] += sampleVal * sampleVal
+                                        counts[bin]++
+                                        if (bin > maxBin) maxBin = bin
+                                    }
+                                    fIdx += step
+                                }
+                            }
+                            codec.releaseOutputBuffer(outIdx, false)
+                            if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+                        } else if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER && sawInputEos) {
+                            break
+                        }
+                    }
+
+                    val outLen = (maxBin + 1).coerceIn(0, maxFrames)
+                    FloatArray(outLen) { b ->
+                        if (counts[b] > 0) sqrt(sumSq[b] / counts[b]).toFloat() else 0f
+                    }
+                } finally {
+                    runCatching { codec.stop() }
+                    runCatching { codec.release() }
+                }
+            } finally {
+                runCatching { extractor.release() }
+            }
+        }.getOrDefault(FloatArray(0))
+    }
+
+    private fun buildAlignmentFeature(env: FloatArray): FloatArray {
+        val n = env.size
+        if (n < 20) return FloatArray(0)
+        val logE = FloatArray(n) { i -> ln(1.0 + env[i].toDouble() / 180.0).toFloat() }
+        // Smooth log-energy slightly (3-frame box filter = 30ms)
+        val smoothE = FloatArray(n) { i ->
+            val a = logE[(i - 1).coerceAtLeast(0)]
+            val b = logE[i]
+            val c = logE[(i + 1).coerceAtMost(n - 1)]
+            (a + b + c) / 3f
+        }
+        val flux = FloatArray(n) { i ->
+            if (i == 0) 0f else max(0f, smoothE[i] - smoothE[i - 1])
+        }
+        fun zNorm(arr: FloatArray): FloatArray {
+            var sum = 0.0
+            for (v in arr) sum += v
+            val mean = sum / arr.size
+            var varSum = 0.0
+            for (v in arr) {
+                val d = v - mean
+                varSum += d * d
+            }
+            val std = sqrt(varSum / arr.size).coerceAtLeast(1e-5)
+            return FloatArray(arr.size) { i -> ((arr[i] - mean) / std).toFloat() }
+        }
+        val zE = zNorm(smoothE)
+        val zF = zNorm(flux)
+        return FloatArray(n) { i -> 0.55f * zE[i] + 0.45f * zF[i] }
+    }
+
+    /**
+     * Computes normalized cross-correlation lag in ms between [refEnv] and [partEnv] (both 10ms/frame).
+     * Positive lag means [partEnv] starts LATER (has more leading silence) than [refEnv],
+     * so `partStartMs = refStartMs + lagMs`.
+     */
+    fun computeCrossCorrelationLagMs(
+        refEnv: FloatArray,
+        partEnv: FloatArray,
+        maxLagMs: Int = 15_000
+    ): Pair<Long, Float> {
+        val fRef = buildAlignmentFeature(refEnv)
+        val fPart = buildAlignmentFeature(partEnv)
+        if (fRef.size < 100 || fPart.size < 100) return 0L to 0f
+
+        val maxLagFrames = (maxLagMs / 10).coerceAtMost(minOf(fRef.size, fPart.size) / 2)
+        if (maxLagFrames <= 0) return 0L to 0f
+
+        fun corrAt(lag: Int): Float {
+            // part[t + lag] aligns with ref[t]
+            val tStart = max(0, -lag)
+            val tEnd = minOf(fRef.size, fPart.size - lag)
+            val overlap = tEnd - tStart
+            if (overlap < 100) return -1f
+            var dot = 0.0
+            var nRef = 0.0
+            var nPart = 0.0
+            var t = tStart
+            while (t < tEnd) {
+                val a = fRef[t].toDouble()
+                val b = fPart[t + lag].toDouble()
+                dot += a * b
+                nRef += a * a
+                nPart += b * b
+                t++
+            }
+            val denom = sqrt(nRef * nPart)
+            if (denom <= 1e-6) return 0f
+            return (dot / denom).toFloat()
+        }
+
+        // Coarse pass (step = 2 frames = 20ms) keeping top 3 peaks
+        val topPeaks = mutableListOf<Pair<Int, Float>>()
+        var lag = -maxLagFrames
+        while (lag <= maxLagFrames) {
+            val c = corrAt(lag)
+            if (topPeaks.size < 3) {
+                topPeaks.add(lag to c)
+                topPeaks.sortByDescending { it.second }
+            } else if (c > topPeaks.last().second) {
+                topPeaks[topPeaks.lastIndex] = lag to c
+                topPeaks.sortByDescending { it.second }
+            }
+            lag += 2
+        }
+
+        // Fine pass (1-frame = 10ms) around top coarse peaks
+        var bestLag = 0
+        var bestCorr = -1f
+        for ((peakLag, _) in topPeaks) {
+            val lo = (peakLag - 8).coerceAtLeast(-maxLagFrames)
+            val hi = (peakLag + 8).coerceAtMost(maxLagFrames)
+            for (l in lo..hi) {
+                val c = corrAt(l)
+                if (c > bestCorr) {
+                    bestCorr = c
+                    bestLag = l
+                }
+            }
+        }
+
+        // Parabolic sub-frame refinement for ~2ms precision
+        var refinedLagFrames = bestLag.toDouble()
+        if (bestLag > -maxLagFrames && bestLag < maxLagFrames) {
+            val cLeft = corrAt(bestLag - 1).toDouble()
+            val cMid = bestCorr.toDouble()
+            val cRight = corrAt(bestLag + 1).toDouble()
+            val denom = (cLeft - 2.0 * cMid + cRight)
+            if (abs(denom) > 1e-6) {
+                val delta = (0.5 * (cLeft - cRight) / denom).coerceIn(-0.5, 0.5)
+                refinedLagFrames += delta
+            }
+        }
+        return (refinedLagFrames * 10.0).roundToLong() to bestCorr
+    }
+
+    /**
+     * Automatically trims leading dead silence and cross-correlates all vocal & accompaniment parts
+     * (Full Mix, Soprano, Alto, Tenor, Bass, Accompaniment) against the reference track so every
+     * device hits the exact same musical beat.
+     */
+    fun autoSyncSongParts(
+        tracks: List<Pair<String, String>>,
+        onProgress: (String) -> Unit = {}
+    ): PartSyncResult {
+        if (tracks.isEmpty()) {
+            return PartSyncResult(emptyMap(), "", 0L, emptyMap(), "No audio tracks to synchronize")
+        }
+        // Choose Full Mix as reference (contains both vocals & accompaniment), else Accompaniment, else first track
+        val refPair = tracks.firstOrNull { it.first.equals("Full Mix", ignoreCase = true) }
+            ?: tracks.firstOrNull { it.first.equals("Accompaniment", ignoreCase = true) }
+            ?: tracks.first()
+        val (refRole, refPath) = refPair
+
+        onProgress("Trimming leading silence on $refRole...")
+        val refOnsetMs = detectLeadingSilenceMs(refPath)
+        if (tracks.size == 1) {
+            val offsets = mapOf(refRole to refOnsetMs)
+            val trimmedSec = String.format("%.2fs", refOnsetMs / 1000.0)
+            return PartSyncResult(
+                offsetsMs = offsets,
+                referenceRole = refRole,
+                trimmedSilenceMs = refOnsetMs,
+                confidences = mapOf(refRole to 1f),
+                summary = "Trimmed $trimmedSec intro silence on $refRole"
+            )
+        }
+
+        onProgress("Analyzing reference waveform ($refRole)...")
+        val refEnv = extractEnvelope10ms(refPath, maxDurationSec = 45)
+        val rawStarts = linkedMapOf<String, Long>()
+        val confidences = linkedMapOf<String, Float>()
+        rawStarts[refRole] = refOnsetMs
+        confidences[refRole] = 1f
+
+        for ((role, path) in tracks) {
+            if (role == refRole) continue
+            onProgress("Syncing $role against $refRole...")
+            val partEnv = extractEnvelope10ms(path, maxDurationSec = 45)
+            val (lagMs, corr) = computeCrossCorrelationLagMs(refEnv, partEnv, maxLagMs = 15_000)
+            confidences[role] = corr
+            if (corr >= 0.14f) {
+                rawStarts[role] = refOnsetMs + lagMs
+            } else {
+                // Low-correlation fallback: trim short leading silence if present
+                val partOnset = detectLeadingSilenceMs(path)
+                rawStarts[role] = if (partOnset < 6_000L) partOnset else refOnsetMs
+            }
+        }
+
+        // Shift all parts upward if any part had a negative start so all offsets >= 0 while preserving exact alignment
+        val minStart = rawStarts.values.minOrNull() ?: 0L
+        val shift = if (minStart < 0L) -minStart else 0L
+        val finalOffsets = rawStarts.mapValues { (_, v) -> (v + shift).coerceIn(0L, 60_000L) }
+        val effectiveTrimMs = finalOffsets[refRole] ?: refOnsetMs
+
+        val detailStr = finalOffsets.entries.joinToString(" • ") { (r, ms) ->
+            "$r ${String.format("%.2fs", ms / 1000.0)}"
+        }
+        return PartSyncResult(
+            offsetsMs = finalOffsets,
+            referenceRole = refRole,
+            trimmedSilenceMs = effectiveTrimMs,
+            confidences = confidences,
+            summary = "Aligned ${finalOffsets.size} parts vs $refRole: $detailStr"
+        )
     }
 }

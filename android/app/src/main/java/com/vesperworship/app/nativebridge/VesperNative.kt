@@ -37,6 +37,7 @@ object VesperNative {
     external fun scanChoirHosts(): String
     external fun setCalibrationOffset(offsetMs: Int): String
     external fun setChoirEq(enabled: Boolean, preset: String, bandsCsv: String): String
+    external fun setChoirPartOffsets(offsetsJson: String): String
     external fun startYouTubeIngest(songId: String, role: String, ytUrl: String): Boolean
     external fun cancelIngest()
     external fun getIngestStatusJson(): String

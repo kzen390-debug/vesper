@@ -212,19 +212,37 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
         val titleTf = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         val titleGap = if (showTitle) titleView.paddingBottom else 0
 
-        var tPx = desiredTitlePx
-        var bPx = desiredBodyPx
         val minBodyPx = (dm.heightPixels * 0.022f).coerceAtLeast(16f)
         val minTitlePx = (dm.heightPixels * 0.018f).coerceAtLeast(14f)
 
-        for (i in 0 until 24) {
-            val tH = if (showTitle) measureTextHeightPx(titleText, tPx, titleTf, availW, 1.15f) + titleGap else 0
-            val bH = measureTextHeightPx(bodyText, bPx, bodyTypeface, availW, lineMult)
-            if (tH + bH <= availH || bPx <= minBodyPx) break
-            bPx = (bPx * 0.92f).coerceAtLeast(minBodyPx)
-            tPx = (tPx * 0.92f).coerceAtLeast(minTitlePx)
+        fun fits(mult: Float): Boolean {
+            val tTry = (desiredTitlePx * mult).coerceAtLeast(minTitlePx)
+            val bTry = (desiredBodyPx * mult).coerceAtLeast(minBodyPx)
+            val tH = if (showTitle) measureTextHeightPx(titleText, tTry, titleTf, availW, 1.15f) + titleGap else 0
+            val bH = measureTextHeightPx(bodyText, bTry, bodyTypeface, availW, lineMult)
+            return (tH + bH) <= availH
         }
 
+        val bestMult = if (fits(1f)) {
+            1f
+        } else {
+            var lo = 0.25f
+            var hi = 1f
+            var best = 0.25f
+            for (i in 0 until 12) {
+                val mid = (lo + hi) * 0.5f
+                if (fits(mid)) {
+                    best = mid
+                    lo = mid
+                } else {
+                    hi = mid
+                }
+            }
+            best
+        }
+
+        val tPx = (desiredTitlePx * bestMult).coerceAtLeast(minTitlePx)
+        val bPx = (desiredBodyPx * bestMult).coerceAtLeast(minBodyPx)
         titleView.setTextSize(TypedValue.COMPLEX_UNIT_PX, tPx)
         bodyView.setTextSize(TypedValue.COMPLEX_UNIT_PX, bPx)
     }
@@ -302,7 +320,7 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
                             titleText = "",
                             bodyText = displayText,
                             desiredTitlePx = vh * 0.044f * scale,
-                            desiredBodyPx = vh * 0.088f * scale,
+                            desiredBodyPx = vh * 0.080f * scale,
                             bodyTypeface = boldTf,
                             lineMult = lineMult
                         )

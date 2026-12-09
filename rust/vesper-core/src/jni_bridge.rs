@@ -618,6 +618,26 @@ pub extern "system" fn Java_com_vesperworship_app_nativebridge_VesperNative_setC
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_vesperworship_app_nativebridge_VesperNative_setChoirPartOffsets(
+    mut env: JNIEnv,
+    _c: JClass,
+    offsets_json: JString,
+) -> jstring {
+    let raw = jstr(&mut env, offsets_json);
+    let parsed: std::collections::BTreeMap<String, i64> =
+        serde_json::from_str(&raw).unwrap_or_default();
+    if let Ok(mut s) = get_choir_session().lock() {
+        s.part_offsets_ms = parsed
+            .into_iter()
+            .map(|(k, v)| (k, v.clamp(0, 60_000)))
+            .collect();
+        s.manifest_rev = s.manifest_rev.saturating_add(1);
+    }
+    let json = state_json(&get_engine());
+    ret_str(&mut env, &json)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_vesperworship_app_nativebridge_VesperNative_startLanServer(
     _env: JNIEnv,
     _c: JClass,

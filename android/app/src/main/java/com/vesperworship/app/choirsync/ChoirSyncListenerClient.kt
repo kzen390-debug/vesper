@@ -62,7 +62,8 @@ data class RemoteSessionSnapshot(
     val activeTracks: List<RemoteTrackMeta>,
     val eqEnabled: Boolean = false,
     val eqPreset: String = "Flat",
-    val eqBands: List<Float> = listOf(0f, 0f, 0f, 0f, 0f)
+    val eqBands: List<Float> = listOf(0f, 0f, 0f, 0f, 0f),
+    val partOffsetsMs: Map<String, Long> = emptyMap()
 )
 
 data class ClockSyncResult(
@@ -520,7 +521,16 @@ object ChoirSyncListenerClient {
                 eqPreset = j.optString("eq_preset", "Flat"),
                 eqBands = j.optJSONArray("eq_bands")?.let { arr ->
                     (0 until minOf(5, arr.length())).map { idx -> arr.optDouble(idx, 0.0).toFloat().coerceIn(-1f, 1f) }
-                }?.takeIf { it.size == 5 } ?: listOf(0f, 0f, 0f, 0f, 0f)
+                }?.takeIf { it.size == 5 } ?: listOf(0f, 0f, 0f, 0f, 0f),
+                partOffsetsMs = j.optJSONObject("part_offsets_ms")?.let { obj ->
+                    buildMap {
+                        val keys = obj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            put(k, obj.optLong(k, 0L).coerceIn(0L, 60_000L))
+                        }
+                    }
+                } ?: emptyMap()
             )
         }
     }

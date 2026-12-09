@@ -121,6 +121,41 @@ fun ChoirSyncScreen(
     var hostSyncJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var hostTrackOnsetMs by remember { mutableLongStateOf(0L) }
     var singerTrackOnsetMs by remember { mutableLongStateOf(0L) }
+    val partSyncPrefs = remember { context.getSharedPreferences("vesper_part_sync", Context.MODE_PRIVATE) }
+    var isAutoSyncingParts by remember { mutableStateOf(false) }
+    var autoSyncProgress by remember { mutableStateOf<String?>(null) }
+    var partSyncSummary by remember { mutableStateOf<String?>(null) }
+    var forceListenerResync by remember { mutableStateOf(false) }
+
+    fun loadPartOffsets(songId: String): Map<String, Long> {
+        val raw = partSyncPrefs.getString("offsets_$songId", null) ?: return emptyMap()
+        return runCatching {
+            val obj = org.json.JSONObject(raw)
+            buildMap {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    put(k, obj.optLong(k, 0L).coerceIn(0L, 60_000L))
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    fun saveAndBroadcastPartOffsets(songId: String, offsets: Map<String, Long>) {
+        val obj = org.json.JSONObject()
+        offsets.forEach { (k, v) -> obj.put(k, v.coerceIn(0L, 60_000L)) }
+        val jsonStr = obj.toString()
+        partSyncPrefs.edit().putString("offsets_$songId", jsonStr).apply()
+        VesperNative.setChoirPartOffsets(jsonStr)
+    }
+
+    fun broadcastSavedOffsetsForSong(songId: String): Map<String, Long> {
+        val saved = loadPartOffsets(songId)
+        val obj = org.json.JSONObject()
+        saved.forEach { (k, v) -> obj.put(k, v) }
+        VesperNative.setChoirPartOffsets(obj.toString())
+        return saved
+    }
     var previewingTrackId by remember { mutableStateOf<String?>(null) }
     var fullscreenHostSong by remember { mutableStateOf<ChoirSongUi?>(null) }
     var listenerFullscreenLyrics by remember { mutableStateOf(false) }
@@ -301,6 +336,14 @@ fun ChoirSyncScreen(
                         lastRemoteEqKey = eqKey
                         VesperAudioManager.applyRemoteEq(snap.eqEnabled, snap.eqPreset, snap.eqBands)
                     }
+                    // Apply Host-aligned per-part offset live whenever Auto-Sync Parts runs or updates
+                    val hostPartOffset = snap.partOffsetsMs.entries.firstOrNull {
+                        it.key.equals(snap.assignedRole, ignoreCase = true)
+                    }?.value
+                    if (hostPartOffset != null && hostPartOffset != singerTrackOnsetMs) {
+                        singerTrackOnsetMs = hostPartOffset
+                        driftHistory.clear()
+                    }
                     val roleChanged = snap.assignedRole != lastAssignedRole
                     val songChanged = snap.activeSongId != lastSongId
                     val revChanged = snap.manifestRev != lastSeenRev
@@ -346,7 +389,9 @@ fun ChoirSyncScreen(
                                     .onSuccess { path ->
                                         cachedTrackKey = key
                                         cachedTrackPath = path
-                                        singerTrackOnsetMs = withContext(Dispatchers.IO) { VesperAudioManager.detectLeadingSilenceMs(path) }
+                                        singerTrackOnsetMs = snap.partOffsetsMs.entries.firstOrNull {
+                                            it.key.equals(snap.assignedRole, ignoreCase = true)
+                                        }?.value ?: withContext(Dispatchers.IO) { VesperAudioManager.detectLeadingSilenceMs(path) }
                                         listenerReadiness = "Ready"
                                         ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, "Ready", authToken)
                                         if (snap.isPlaying && snap.startAtHostMs > 0L) {
@@ -433,14 +478,21 @@ fun ChoirSyncScreen(
                             }
                         }
                     } else if (snap.isPlaying && listenerPlaying && snap.startAtHostMs > 0L && VesperAudioManager.isPlaying()) {
-                        // Continuous proportional phase-lock + instant snap on Host seek / Re-Sync All
-                        val hostResynced = snap.startAtHostMs != lastScheduledStartMs
+                        // Continuous proportional phase-lock + instant snap on Host seek / Re-Sync All / Singer Re-Sync
+                        val hostResynced = (snap.startAtHostMs != lastScheduledStartMs) || forceListenerResync
                         if (hostResynced) {
                             lastScheduledStartMs = snap.startAtHostMs
+                            forceListenerResync = false
                             driftHistory.clear()
                             highDriftStreak = 0
+                            // Fresh clock calibration on explicit Re-Sync so stale Wi-Fi drift is wiped out
+                            ChoirSyncListenerClient.measureClockOffset(ip, connectedHostPort).onSuccess { csRes ->
+                                clockSync = csRes
+                                rttMs = csRes.rttMs
+                            }
                         }
-                        val musicalExpectedMs = (snap.startPositionMs + (hostNowMs - snap.startAtHostMs) - calMs).coerceAtLeast(0L)
+                        val freshHostNowMs = clockSync?.estimateHostNowMs() ?: System.currentTimeMillis()
+                        val musicalExpectedMs = (snap.startPositionMs + (freshHostNowMs - snap.startAtHostMs) - calMs).coerceAtLeast(0L)
                         val expectedPosMs = singerTrackOnsetMs + musicalExpectedMs
                         val actualPosMs = VesperAudioManager.currentPositionMs().toLong()
                         val rawDriftMs = expectedPosMs - actualPosMs
@@ -453,9 +505,9 @@ fun ChoirSyncScreen(
                         val nowMonoMs = SystemClock.elapsedRealtime()
                         if (dur > 0 && expectedPosMs < dur - 250L) {
                             when {
-                                hostResynced && abs(rawDriftMs) > 120L -> {
+                                hostResynced && abs(rawDriftMs) > 25L -> {
                                     VesperAudioManager.resetPlaybackSpeed()
-                                    VesperAudioManager.seekTo((expectedPosMs + 30L).toInt())
+                                    VesperAudioManager.seekTo((expectedPosMs + 25L).toInt())
                                     lastHardSeekAtMs = nowMonoMs
                                     driftHistory.clear()
                                 }
@@ -717,8 +769,11 @@ fun ChoirSyncScreen(
                 hostPaused = false
                 statusBanner = "Syncing ${song.title} (${track.role})..."
                 hostSyncJob = scope.launch {
-                    // 1) Detect Host track's leading silence onset so different vocal roles align musically!
-                    val onsetMs = withContext(Dispatchers.IO) {
+                    // 1) Use auto-synced part offsets if available, else trim leading silence (up to 15s)
+                    val savedOffsets = broadcastSavedOffsetsForSong(song.id)
+                    val onsetMs = savedOffsets.entries.firstOrNull {
+                        it.key.equals(track.role, ignoreCase = true)
+                    }?.value ?: withContext(Dispatchers.IO) {
                         VesperAudioManager.detectLeadingSilenceMs(track.localPath)
                     }
                     hostTrackOnsetMs = onsetMs
@@ -1355,7 +1410,7 @@ fun ChoirSyncScreen(
                                                             }
                                                         }
                                                         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                            VOCAL_ROLES.take(5).forEach { role ->
+                                                            VOCAL_ROLES.take(6).forEach { role ->
                                                                 VesperPillChip(
                                                                     label = role,
                                                                     selected = member.assignedRole == role,
@@ -1378,11 +1433,11 @@ fun ChoirSyncScreen(
                                             .verticalScroll(rememberScrollState()),
                                         verticalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        // 1. Vocal Part selector (Full Mix, Soprano, Alto, Tenor, Bass)
+                                        // 1. Vocal Part selector (Full Mix, Soprano, Alto, Tenor, Bass, Accompaniment)
                                         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                             Text("Monitor Vocal Part", color = TextSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                                             Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                VOCAL_ROLES.take(5).forEach { role ->
+                                                VOCAL_ROLES.take(6).forEach { role ->
                                                     VesperPillChip(label = role, selected = hostMonitorRole == role, accent = ChoirCobalt) {
                                                         hostMonitorRole = role
                                                         if (hostSyncPlaying && !hostPaused && activeSong != null) {
@@ -1509,14 +1564,81 @@ fun ChoirSyncScreen(
                                                         )
                                                     }
                                                     VesperPillChip(label = "Re-Sync All", selected = true, accent = ChoirCobalt) {
+                                                        val song = activeSong
+                                                        if (song != null) {
+                                                            val savedOffsets = broadcastSavedOffsetsForSong(song.id)
+                                                            val currentTrack = song.tracks.firstOrNull { it.role.equals(hostMonitorRole, ignoreCase = true) }
+                                                                ?: song.tracks.firstOrNull()
+                                                            if (currentTrack != null) {
+                                                                savedOffsets.entries.firstOrNull { it.key.equals(currentTrack.role, ignoreCase = true) }?.value?.let {
+                                                                    hostTrackOnsetMs = it
+                                                                }
+                                                            }
+                                                        }
                                                         if (isHosting && hostSyncPlaying && VesperAudioManager.isLoaded() && !hostPaused) {
                                                             val curMusical = (VesperAudioManager.currentPositionMs().toLong() - hostTrackOnsetMs).coerceAtLeast(0L)
                                                             onApplyJson(VesperNative.setHostPlayback(true, System.currentTimeMillis(), curMusical))
                                                             statusBanner = "Re-synced all ${members.size} connected device(s) to current beat"
-                                                        } else if (activeSong != null) {
-                                                            triggerHostSync(activeSong, startMusicalPosMs = playbackPosMs.toLong().coerceAtLeast(0L))
+                                                        } else if (song != null) {
+                                                            triggerHostSync(song, startMusicalPosMs = playbackPosMs.toLong().coerceAtLeast(0L))
                                                         }
                                                     }
+                                                }
+                                                // Auto-Synchronize All Parts (Cross-Correlation + Leading Silence Trim)
+                                                Button(
+                                                    enabled = !isAutoSyncingParts && activeSong != null && activeSong.tracks.isNotEmpty(),
+                                                    onClick = {
+                                                        val song = activeSong ?: return@Button
+                                                        isAutoSyncingParts = true
+                                                        autoSyncProgress = "Analyzing ${song.tracks.size} part(s)..."
+                                                        scope.launch {
+                                                            val pairs = song.tracks.map { it.role to it.localPath }
+                                                            val result = withContext(Dispatchers.IO) {
+                                                                VesperAudioManager.autoSyncSongParts(pairs) { msg ->
+                                                                    scope.launch { autoSyncProgress = msg }
+                                                                }
+                                                            }
+                                                            saveAndBroadcastPartOffsets(song.id, result.offsetsMs)
+                                                            partSyncSummary = result.summary
+                                                            autoSyncProgress = null
+                                                            isAutoSyncingParts = false
+                                                            statusBanner = result.summary
+                                                            val curTrack = song.tracks.firstOrNull { it.role.equals(hostMonitorRole, ignoreCase = true) }
+                                                                ?: song.tracks.firstOrNull()
+                                                            val newHostOnset = curTrack?.let { t ->
+                                                                result.offsetsMs.entries.firstOrNull { it.key.equals(t.role, ignoreCase = true) }?.value
+                                                            }
+                                                            if (newHostOnset != null) {
+                                                                hostTrackOnsetMs = newHostOnset
+                                                            }
+                                                            if (hostSyncPlaying && !hostPaused) {
+                                                                val curMusical = (VesperAudioManager.currentPositionMs().toLong() - hostTrackOnsetMs).coerceAtLeast(0L)
+                                                                triggerHostSync(song, startMusicalPosMs = curMusical)
+                                                            }
+                                                        }
+                                                    },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = ChoirCobalt, contentColor = Color.White),
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                                    modifier = Modifier.fillMaxWidth().height(38.dp)
+                                                ) {
+                                                    if (isAutoSyncingParts) {
+                                                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                                                        Spacer(Modifier.width(8.dp))
+                                                        Text(autoSyncProgress ?: "Auto-Syncing Parts...", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    } else {
+                                                        Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                        Spacer(Modifier.width(6.dp))
+                                                        Text("Auto-Sync Parts & Trim Intro Silence", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                                    }
+                                                }
+                                                val savedSummaryText = partSyncSummary ?: activeSong?.let { s ->
+                                                    val saved = loadPartOffsets(s.id)
+                                                    if (saved.isNotEmpty()) {
+                                                        "Synced: " + saved.entries.joinToString(" • ") { (r, ms) -> "$r ${String.format("%.2fs", ms / 1000.0)}" }
+                                                    } else null
+                                                }
+                                                savedSummaryText?.let { summary ->
+                                                    Text(summary, color = Color(0xFF7DD3FC), fontSize = 10.sp, lineHeight = 13.sp)
                                                 }
                                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                                     Text(
@@ -1797,7 +1919,7 @@ fun ChoirSyncScreen(
                                 OutlinedTextField(value = singerName, onValueChange = { singerName = it }, label = { Text("Your Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                                 Text("Preferred Vocal Part (Director can reassign anytime):", color = TextSecondary, fontSize = 12.sp)
                                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    VOCAL_ROLES.take(5).forEach { role ->
+                                    VOCAL_ROLES.take(6).forEach { role ->
                                         VesperPillChip(label = role, selected = preferredRole == role, accent = SingerAccent) { preferredRole = role }
                                     }
                                 }
@@ -2073,6 +2195,20 @@ fun ChoirSyncScreen(
                                             if (isMuted || volumeLevel == 0f || partHasNoAudio) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
                                             contentDescription = "Mute",
                                             tint = if (isMuted || partHasNoAudio) StandbyAmber else TextSecondary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            forceListenerResync = true
+                                            statusBanner = "Re-syncing to Host beat..."
+                                        },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Sync,
+                                            contentDescription = "Re-Sync",
+                                            tint = SingerAccent,
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
@@ -2634,6 +2770,7 @@ fun ChoirSyncScreen(
         var lyricsText by remember(song.id) { mutableStateOf(OnlineSongsClient.stripLrcTimestamps(song.lyrics).trim()) }
         var lineMode by remember { mutableStateOf(false) }
         var searchQuery by remember(song.id) { mutableStateOf(song.title) }
+        var searchArtist by remember(song.id) { mutableStateOf("") }
         var onlineResults by remember { mutableStateOf<List<OnlineSongResult>>(emptyList()) }
         var fetchingOnline by remember { mutableStateOf(false) }
         var fetchMessage by remember { mutableStateOf<String?>(null) }
@@ -2649,28 +2786,28 @@ fun ChoirSyncScreen(
             },
             text = {
                 Column(
-                    Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // Online Lyrics Fetcher (LRCLIB)
+                    // Online Lyrics Fetcher (LRCLIB) with optional Author/Artist filter
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
-                            label = { Text("Search Online Lyrics", fontSize = 12.sp) },
+                            label = { Text("Song Title", fontSize = 12.sp) },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
                         Button(
-                            enabled = !fetchingOnline && searchQuery.isNotBlank(),
+                            enabled = !fetchingOnline && (searchQuery.isNotBlank() || searchArtist.isNotBlank()),
                             onClick = {
                                 fetchingOnline = true
                                 fetchMessage = null
                                 scope.launch {
-                                    OnlineSongsClient.searchSongs(searchQuery)
+                                    OnlineSongsClient.searchSongs(searchQuery, searchArtist)
                                         .onSuccess { list ->
                                             onlineResults = list
-                                            fetchMessage = if (list.isEmpty()) "No online lyrics found for '$searchQuery'" else "${list.size} matches found — tap to load"
+                                            fetchMessage = if (list.isEmpty()) "No online lyrics found for '$searchQuery'" else "${list.size} matches found — scroll & tap to load"
                                         }
                                         .onFailure { err ->
                                             fetchMessage = "Offline or lookup failed: ${err.message ?: "network error"}"
@@ -2684,14 +2821,29 @@ fun ChoirSyncScreen(
                         }
                     }
 
+                    OutlinedTextField(
+                        value = searchArtist,
+                        onValueChange = { searchArtist = it },
+                        label = { Text("Author / Artist (optional)", fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
                     fetchMessage?.let { msg ->
                         Text(msg, color = ChoirCobalt, fontSize = 11.5.sp)
                     }
 
                     if (onlineResults.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            onlineResults.take(4).forEach { res ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 220.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            onlineResults.forEach { res ->
                                 val cleanFetched = OnlineSongsClient.formatLyricsIntoStanzas(res.plainLyrics.ifBlank { res.syncedLyrics })
+                                val firstLine = cleanFetched.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
                                     color = SlateElevated,
@@ -2706,6 +2858,9 @@ fun ChoirSyncScreen(
                                         Column(Modifier.weight(1f)) {
                                             Text(res.title, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             Text(res.artist.ifBlank { "Unknown Artist" }, color = TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            if (firstLine.isNotBlank()) {
+                                                Text(firstLine, color = TextTertiary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
                                         }
                                         Text("Load", color = ChoirCobalt, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                     }

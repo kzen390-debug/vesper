@@ -28,47 +28,75 @@ object OnlineSongsClient {
      * Searches legitimate open lyrics metadata via LRCLIB (https://lrclib.net).
      * Returns clean plain lyrics plus synced LRC timestamps when available.
      */
-    suspend fun searchSongs(query: String): Result<List<OnlineSongResult>> = withContext(Dispatchers.IO) {
+    private fun org.json.JSONObject.cleanStr(key: String): String {
+        if (isNull(key)) return ""
+        val v = optString(key, "").trim()
+        return if (v.equals("null", ignoreCase = true)) "" else v
+    }
+
+    private fun fetchLrclibUrl(endpoint: String): List<OnlineSongResult> {
+        val url = URL(endpoint)
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 8_000
+            readTimeout = 10_000
+            setRequestProperty("User-Agent", "VesperWorship/2.5 (Vesper Android App)")
+            setRequestProperty("Accept", "application/json")
+        }
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            conn.disconnect()
+            error("Online catalog returned HTTP $code")
+        }
+        val body = conn.inputStream.bufferedReader().use { it.readText() }
+        conn.disconnect()
+
+        val arr = JSONArray(body)
+        val list = mutableListOf<OnlineSongResult>()
+        val seenKeys = HashSet<String>()
+        for (i in 0 until arr.length().coerceAtMost(30)) {
+            val o = arr.getJSONObject(i)
+            val plain = o.cleanStr("plainLyrics")
+            val synced = o.cleanStr("syncedLyrics")
+            val effectivePlain = plain.ifBlank { stripLrcTimestamps(synced).trim() }
+            if (effectivePlain.isBlank()) continue
+            val title = o.cleanStr("trackName").ifBlank { o.cleanStr("name").ifBlank { "Untitled" } }
+            val artist = o.cleanStr("artistName").ifBlank { "Unknown Artist" }
+            val album = o.cleanStr("albumName")
+            val dedupKey = "${title.lowercase()}|${artist.lowercase()}|${effectivePlain.take(64).lowercase()}"
+            if (!seenKeys.add(dedupKey)) continue
+            list.add(
+                OnlineSongResult(
+                    id = "lrclib-${o.optInt("id", i)}",
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    durationSec = o.optDouble("duration", 0.0).toInt(),
+                    plainLyrics = effectivePlain,
+                    syncedLyrics = synced
+                )
+            )
+        }
+        return list
+    }
+
+    suspend fun searchSongs(query: String, artist: String = ""): Result<List<OnlineSongResult>> = withContext(Dispatchers.IO) {
         runCatching {
             val clean = query.trim()
-            if (clean.isEmpty()) return@runCatching emptyList()
-            val encoded = URLEncoder.encode(clean, "UTF-8")
-            val url = URL("https://lrclib.net/api/search?q=$encoded")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 8_000
-                readTimeout = 10_000
-                setRequestProperty("User-Agent", "VesperWorship/2.2 (https://github.com/kzen390-debug/vesper)")
-                setRequestProperty("Accept", "application/json")
+            val cleanArtist = artist.trim()
+            if (clean.isEmpty() && cleanArtist.isEmpty()) return@runCatching emptyList()
+            if (cleanArtist.isNotEmpty() && clean.isNotEmpty()) {
+                val encTrack = URLEncoder.encode(clean, "UTF-8")
+                val encArtist = URLEncoder.encode(cleanArtist, "UTF-8")
+                val exact = runCatching {
+                    fetchLrclibUrl("https://lrclib.net/api/search?track_name=$encTrack&artist_name=$encArtist")
+                }.getOrDefault(emptyList())
+                if (exact.isNotEmpty()) return@runCatching exact
+                val combined = URLEncoder.encode("$clean $cleanArtist", "UTF-8")
+                return@runCatching fetchLrclibUrl("https://lrclib.net/api/search?q=$combined")
             }
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                conn.disconnect()
-                error("Online catalog returned HTTP $code")
-            }
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            conn.disconnect()
-
-            val arr = JSONArray(body)
-            val list = mutableListOf<OnlineSongResult>()
-            for (i in 0 until arr.length().coerceAtMost(25)) {
-                val o = arr.getJSONObject(i)
-                val plain = o.optString("plainLyrics", "").trim()
-                val synced = o.optString("syncedLyrics", "").trim()
-                if (plain.isEmpty() && synced.isEmpty()) continue
-                list.add(
-                    OnlineSongResult(
-                        id = "lrclib-${o.optInt("id", i)}",
-                        title = o.optString("trackName", "").ifBlank { o.optString("name", "Untitled") },
-                        artist = o.optString("artistName", "Unknown Artist"),
-                        album = o.optString("albumName", ""),
-                        durationSec = o.optDouble("duration", 0.0).toInt(),
-                        plainLyrics = plain.ifBlank { stripLrcTimestamps(synced) },
-                        syncedLyrics = synced
-                    )
-                )
-            }
-            list
+            val encoded = URLEncoder.encode(clean.ifBlank { cleanArtist }, "UTF-8")
+            fetchLrclibUrl("https://lrclib.net/api/search?q=$encoded")
         }
     }
 

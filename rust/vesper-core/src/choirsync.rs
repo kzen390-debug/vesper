@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::f32::consts::PI;
 use std::fs;
 use std::io::{Read, Write};
@@ -117,6 +117,8 @@ pub struct ChoirSyncSession {
     pub eq_preset: String,
     #[serde(default = "default_eq_bands")]
     pub eq_bands: Vec<f32>,
+    #[serde(default)]
+    pub part_offsets_ms: BTreeMap<String, i64>,
     pub members: Vec<ChoirMember>,
     pub discovered_hosts: Vec<DiscoveredHost>,
 }
@@ -149,6 +151,7 @@ impl Default for ChoirSyncSession {
             eq_enabled: false,
             eq_preset: default_eq_preset(),
             eq_bands: default_eq_bands(),
+            part_offsets_ms: BTreeMap::new(),
             members: Vec::new(),
             discovered_hosts: Vec::new(),
         }
@@ -1015,6 +1018,7 @@ fn handle_tcp_client(
                     "eq_enabled": s.eq_enabled,
                     "eq_preset": s.eq_preset,
                     "eq_bands": s.eq_bands,
+                    "part_offsets_ms": s.part_offsets_ms,
                     "members": approved_members,
                     "active_tracks": active_tracks
                 })

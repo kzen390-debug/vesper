@@ -143,22 +143,24 @@ codeInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') codeBtn.cl
 
 let lastSnap = null;
 function fitWrap(titleEl, bodyEl, titlePx, bodyPx) {
-  let tPx = titlePx;
-  let bPx = bodyPx;
-  titleEl.style.fontSize = tPx + 'px';
-  bodyEl.style.fontSize = bPx + 'px';
-  const maxH = window.innerHeight * 0.86;
+  const maxH = window.innerHeight * 0.88;
   const maxW = window.innerWidth * 0.90;
-  for (let i = 0; i < 24; i++) {
+  const fits = (mult) => {
+    const tPx = Math.max(12, titlePx * mult);
+    const bPx = Math.max(14, bodyPx * mult);
+    titleEl.style.fontSize = tPx.toFixed(1) + 'px';
+    bodyEl.style.fontSize = bPx.toFixed(1) + 'px';
     const totalH = (titleEl.style.display === 'none' ? 0 : titleEl.offsetHeight + 18) + bodyEl.scrollHeight;
     const tooWide = bodyEl.scrollWidth > maxW + 2;
-    if (totalH <= maxH && !tooWide) break;
-    if (bPx <= 14) break;
-    bPx = Math.max(14, Math.floor(bPx * 0.92));
-    tPx = Math.max(12, Math.floor(tPx * 0.92));
-    titleEl.style.fontSize = tPx + 'px';
-    bodyEl.style.fontSize = bPx + 'px';
+    return totalH <= maxH && !tooWide;
+  };
+  if (fits(1.0)) return;
+  let lo = 0.25, hi = 1.0, best = 0.25;
+  for (let i = 0; i < 12; i++) {
+    const mid = (lo + hi) * 0.5;
+    if (fits(mid)) { best = mid; lo = mid; } else { hi = mid; }
   }
+  fits(best);
 }
 
 function renderSnapshot(d) {
@@ -223,7 +225,7 @@ function renderSnapshot(d) {
       c.style.color = acc;
       c.style.fontWeight = '700';
       c.textContent = page.trim() ? page : (d.slide.title || '');
-      fitWrap(t, c, Math.round(vh * 0.044 * scale), Math.round(vh * 0.088 * scale));
+      fitWrap(t, c, Math.round(vh * 0.044 * scale), Math.round(vh * 0.080 * scale));
     } else if (isSermonSlide) {
       const heading = (d.slide.title || '').trim();
       if (heading) {
