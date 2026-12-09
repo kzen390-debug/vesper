@@ -391,7 +391,7 @@ fun VesperHomeScreen(
                     SettingsActionRow(Icons.Default.QrCode2, "Share Vesper (Offline QR & Nearby)") {
                         activeModal = "share"
                     }
-                    SettingsActionRow(Icons.AutoMirrored.Filled.HelpOutline, "Quick Guide") {
+                    SettingsActionRow(Icons.AutoMirrored.Filled.HelpOutline, "Interactive Tutorials") {
                         activeModal = "help"
                     }
                     SettingsActionRow(Icons.Default.MenuBook, "About Vesper & Bible Rights") {
@@ -417,10 +417,19 @@ fun VesperHomeScreen(
             body = "Vesper is a fast, offline-first worship projection and choir rehearsal suite powered by a shared Rust core.\n\n• ChoirSync: Multi-part vocal rehearsal (Soprano, Alto, Tenor, Bass) and local Wi-Fi/hotspot session discovery.\n• Worship Present: Offline Scripture (KJV, TAG, TAB, HIL), custom songs, service orders, HDMI presentation, and LAN Receiver.\n\nRights: KJV/TAG/TAB Public Domain. Hiligaynon Biblica® Libre Ang Pulong Sang Dios (CC BY-SA 4.0)."
         ) { activeModal = null }
 
-        "help" -> InfoDialog(
-            title = "Quick Guide",
-            body = "1. ChoirSync: Tap Host Session to lead a rehearsal, import audio from YouTube or local files for each vocal part, and sync playback with nearby choir phones on Wi-Fi or Hotspot.\n\n2. Worship Present: Tap Open Stage to project Scripture or lyrics over HDMI or LAN Receiver, or open Setlists to queue your service order."
-        ) { activeModal = null }
+        "help" -> VesperInteractiveTutorialDialog(
+            onDismiss = { activeModal = null },
+            onActionTarget = { target ->
+                when (target) {
+                    TutorialActionTarget.WORSHIP_PRESENT -> onOpenWorshipPresent(0)
+                    TutorialActionTarget.LIBRARY -> onOpenLibrary()
+                    TutorialActionTarget.CHOIR_HOST -> onOpenChoirSync("HOST")
+                    TutorialActionTarget.CHOIR_SINGER -> onOpenChoirSync("LISTENER")
+                    TutorialActionTarget.OFFLINE_SHARE -> activeModal = "share"
+                    TutorialActionTarget.NONE -> Unit
+                }
+            }
+        )
 
         "donate" -> AlertDialog(
             onDismissRequest = { activeModal = null },
@@ -477,10 +486,17 @@ fun VesperHomeScreen(
 
         "announcements" -> InfoDialog(
             title = "What's New in v${BuildConfig.VERSION_NAME}",
-            body = "Public Release Highlights (v${BuildConfig.VERSION_NAME}):\n\n" +
-                "• ChoirSync Multi-Part Auto-Sync: Strict exact-role audio assignment (silent when a part has no track), automatic onset alignment across different vocal roles, collapsible audio parts, editable song titles, and clean scrollable lyrics on both Host (Focused view) and Singers.\n\n" +
-                "• Worship Present & TV/Cast Projection: True 16:9 WYSIWYG mirroring, dedicated Song Title Slide + Lyrics-Only slides, custom stage background image, full font customization, Stop control, custom Auto-Slide intervals, Sermon Notes & Outline projection, and crisp Vesper Logo display on HDMI & TV/Cast browsers.\n\n" +
-                "• Complete Offline Library: 3 complete 66-book offline Bibles (KJV, TAG, HIL) with unified collapsible navigation, 413+ cleaned Christian hymns, Online Song & Lyrics search with automatic Verse/Chorus separation, and separate Worship, ChoirSync, and Bible Library tabs."
+            body = "BUG FIXES\n" +
+                "• Fixed Offline QR Sharing generating invalid links when not on Wi-Fi/Hotspot, added Android hotspot interface detection, HTTP HEAD & Range resume support, and reliable socket restart.\n" +
+                "• Fixed ChoirSync host seek desynchronization (now onset-compensated), collapsed dock Play/Pause toggling, and stale audio completion callbacks during fast song switches.\n" +
+                "• Fixed expired ChoirSync pairing codes, multi-device TCP blocking during track transfers, and stale disconnected singer cleanup.\n\n" +
+                "IMPROVEMENTS\n" +
+                "• Faster, more reliable multi-device ChoirSync discovery across Wi-Fi and Mobile Hotspot with clearer pairing code validation and error messages.\n" +
+                "• Added Previous & Next Song transport buttons on the ChoirSync Host dock.\n" +
+                "• Removed distracting boxed borders around lyrics in Focus Song and Singer views and unified Library → ChoirSync with the same collapsible audio parts UI.\n\n" +
+                "NEW FEATURES\n" +
+                "• Animated Interactive Tutorials: Step-by-step guided walkthroughs for Worship Present, Library Audio, ChoirSync Host & Singer, and Offline QR Sharing with reduced-motion support (Settings → Interactive Tutorials).\n" +
+                "• Boxless Fullscreen Lyrics mode in both ChoirSync Host Focus and Singer views."
         ) { activeModal = null }
 
         "updates" -> AlertDialog(
@@ -1132,7 +1148,11 @@ private fun InfoDialog(title: String, body: String, onDismiss: () -> Unit) {
         onDismissRequest = onDismiss,
         containerColor = Color(0xFF10151F),
         title = { Text(title, color = TextPrimary, fontWeight = FontWeight.SemiBold) },
-        text = { Text(body, color = TextSecondary, fontSize = 13.sp, lineHeight = 20.sp) },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text(body, color = TextSecondary, fontSize = 13.sp, lineHeight = 20.sp)
+            }
+        },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Done", color = ChampagneGold) } }
     )
 }
@@ -1168,11 +1188,29 @@ private fun OfflineShareQrDialog(
 ) {
     val context = LocalContext.current
     var shareUrl by remember { mutableStateOf<String?>(null) }
+    var startError by remember { mutableStateOf<String?>(null) }
+    var sessionInfo by remember { mutableStateOf<com.vesperworship.app.updater.ShareSessionInfo?>(null) }
     var copied by remember { mutableStateOf(false) }
+    var refreshTrigger by remember { mutableIntStateOf(0) }
 
-    DisposableEffect(Unit) {
-        shareUrl = LocalApkShareServer.start(context)
+    DisposableEffect(refreshTrigger) {
+        copied = false
+        val started = LocalApkShareServer.start(context)
+        shareUrl = started
+        startError = LocalApkShareServer.lastStartError
+        sessionInfo = LocalApkShareServer.currentSessionInfo()
         onDispose { LocalApkShareServer.stop() }
+    }
+
+    LaunchedEffect(shareUrl) {
+        while (shareUrl != null && LocalApkShareServer.isRunning()) {
+            sessionInfo = LocalApkShareServer.currentSessionInfo()
+            kotlinx.coroutines.delay(1500)
+        }
+        if (shareUrl != null && !LocalApkShareServer.isRunning()) {
+            shareUrl = null
+            startError = "Sharing session expired. Tap Refresh QR to start a new 10-minute session."
+        }
     }
 
     AlertDialog(
@@ -1181,7 +1219,17 @@ private fun OfflineShareQrDialog(
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text("Share Vesper Offline", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                Text("Local Wi-Fi / Hotspot • Temporary 10-Min Token", color = ChoirCobalt, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    if (sessionInfo != null) {
+                        val minsLeft = ((sessionInfo!!.expiresAtMs - System.currentTimeMillis()) / 60_000L).coerceAtLeast(1L)
+                        "Live on ${sessionInfo!!.lanIp}:${sessionInfo!!.port} • ~${minsLeft}m left • ${sessionInfo!!.downloadsServed}/${sessionInfo!!.maxDownloads} downloads"
+                    } else {
+                        "Local Wi-Fi / Hotspot • Temporary 10-Min Token"
+                    },
+                    color = if (sessionInfo != null) ChoirCobalt else TextSecondary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium
+                )
             }
         },
         text = {
@@ -1194,7 +1242,7 @@ private fun OfflineShareQrDialog(
                 if (url != null) {
                     VesperQrCodeBox(content = url, size = 196.dp)
                     Text(
-                        "Connect another phone to the same Wi-Fi or your Hotspot, then scan this QR code with their camera to download Vesper directly.",
+                        "Connect another phone to the same Wi-Fi or your Mobile Hotspot, then scan this QR code with their camera to download Vesper directly — no internet needed.",
                         color = TextSecondary,
                         fontSize = 12.5.sp,
                         lineHeight = 18.sp,
@@ -1218,7 +1266,7 @@ private fun OfflineShareQrDialog(
                             url,
                             color = Color(0xFF93C5FD),
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
+                            fontSize = 11.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
@@ -1232,23 +1280,53 @@ private fun OfflineShareQrDialog(
                         )
                     }
                 } else {
-                    Text(
-                        "Could not start local Wi-Fi server. You can still share Vesper offline using Nearby Share or Bluetooth below.",
-                        color = TextSecondary,
-                        fontSize = 13.sp,
-                        textAlign = TextAlign.Center
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xCC1A1510),
+                        border = BorderStroke(1.dp, ChampagneGold.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.WifiOff, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(28.dp))
+                            Text(
+                                startError ?: "Connect to Wi-Fi or turn on Mobile Hotspot to start local QR sharing.",
+                                color = TextPrimary,
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
                 }
 
-                OutlinedButton(
-                    onClick = onSystemShare,
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(50),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Default.Share, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(7.dp))
-                    Text("Share via Nearby / Bluetooth", color = TextPrimary, fontSize = 13.sp)
+                    OutlinedButton(
+                        onClick = { refreshTrigger++ },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, ChoirCobalt.copy(alpha = 0.45f))
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, tint = ChoirCobalt, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(if (url != null) "Refresh QR" else "Retry", color = TextPrimary, fontSize = 12.5.sp)
+                    }
+                    OutlinedButton(
+                        onClick = onSystemShare,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Nearby", color = TextPrimary, fontSize = 12.5.sp)
+                    }
                 }
             }
         },

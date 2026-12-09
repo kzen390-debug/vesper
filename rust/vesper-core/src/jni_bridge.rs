@@ -87,6 +87,7 @@ fn ret_str(env: &mut JNIEnv, val: &str) -> jstring {
 fn state_json(engine: &Arc<Mutex<VesperEngine>>) -> String {
     sync_songs_mirror(engine);
     if let (Ok(mut eng), Ok(mut sess)) = (engine.lock(), get_choir_session().lock()) {
+        choirsync::maintain_host_session(&mut sess, choirsync::now_ms());
         sess.manifest_rev = sess.manifest_rev.max(eng.manifest_rev);
         eng.manifest_rev = sess.manifest_rev;
         eng.choir_session = sess.clone();

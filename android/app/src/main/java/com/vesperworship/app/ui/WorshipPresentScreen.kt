@@ -2423,6 +2423,7 @@ fun VesperLibraryScreen(
 private fun ChoirSyncLibraryTab(state: VesperUiState, onApply: (String) -> Unit) {
     var search by remember { mutableStateOf("") }
     var playingTrackId by remember { mutableStateOf<String?>(null) }
+    var expandedTrackSongIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var editingChoirSong by remember { mutableStateOf<ChoirSongUi?>(null) }
 
     DisposableEffect(Unit) {
@@ -2517,43 +2518,27 @@ private fun ChoirSyncLibraryTab(state: VesperUiState, onApply: (String) -> Unit)
                             if (song.tracks.isEmpty()) {
                                 Text("No audio parts attached yet", color = TextTertiary, fontSize = 12.sp)
                             } else {
-                                song.tracks.forEach { track ->
-                                    val isPlayingThis = playingTrackId == track.id
-                                    Surface(shape = RoundedCornerShape(10.dp), color = SlateElevated, modifier = Modifier.fillMaxWidth()) {
-                                        Row(
-                                            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                                                Box(Modifier.clip(RoundedCornerShape(5.dp)).background(ChoirCobalt.copy(alpha = 0.2f)).padding(horizontal = 7.dp, vertical = 2.dp)) {
-                                                    Text(track.role, color = ChoirCobalt, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                                }
-                                                Text(track.label, color = TextPrimary, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val tracksExpanded = expandedTrackSongIds.contains(song.id)
+                                VesperCollapsibleAudioSection(
+                                    tracks = song.tracks,
+                                    expanded = tracksExpanded,
+                                    onToggleExpanded = {
+                                        expandedTrackSongIds = if (tracksExpanded) expandedTrackSongIds - song.id else expandedTrackSongIds + song.id
+                                    },
+                                    playingTrackId = playingTrackId,
+                                    onTogglePlay = { track ->
+                                        if (playingTrackId == track.id) {
+                                            VesperAudioManager.stop()
+                                            playingTrackId = null
+                                        } else {
+                                            val ok = VesperAudioManager.playTrack(track.localPath) {
+                                                playingTrackId = null
                                             }
-                                            IconButton(
-                                                onClick = {
-                                                    if (isPlayingThis) {
-                                                        VesperAudioManager.stop()
-                                                        playingTrackId = null
-                                                    } else {
-                                                        val ok = VesperAudioManager.playTrack(track.localPath) {
-                                                            playingTrackId = null
-                                                        }
-                                                        playingTrackId = if (ok) track.id else null
-                                                    }
-                                                },
-                                                modifier = Modifier.size(32.dp)
-                                            ) {
-                                                Icon(
-                                                    if (isPlayingThis) Icons.Default.Stop else Icons.Default.PlayArrow,
-                                                    contentDescription = if (isPlayingThis) "Stop" else "Play",
-                                                    tint = if (isPlayingThis) StandbyAmber else ChoirCobalt
-                                                )
-                                            }
+                                            playingTrackId = if (ok) track.id else null
                                         }
-                                    }
-                                }
+                                    },
+                                    accent = ChoirCobalt
+                                )
                             }
                         }
                     }

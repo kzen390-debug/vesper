@@ -74,3 +74,35 @@
 - `gradle testDebugUnitTest`: Passed (`VesperUpdaterTest` + `LanSecurityTest`)
 - `gradle lintDebug`: Passed
 - `gradle assembleDebug`: Passed (verified `com.vesperworship.app`, `minSdkVersion:'26'`, both `arm64-v8a` & `armeabi-v7a` packaged)
+
+
+---
+
+## v2.4.0 Release Checkpoint — Offline QR Fix, ChoirSync Reliability, Boxless Lyrics & Interactive Tutorials
+
+### Bug Fixes
+- **Offline QR Sharing (`LocalApkShareServer.kt`, `VesperModels.kt`, `HomeScreen.kt`)**:
+  - Added strict `isValidPrivateLanIp()` validation so `LocalApkShareServer` never generates invalid QR URLs when offline or on cellular data, surfacing clear Wi-Fi/Hotspot instructions with a Retry/Refresh action.
+  - Expanded LAN interface detection for Android hotspot/tether interfaces (`softap*`, `tether*`, `bridge*`, `rndis*`) while filtering cellular/VPN/link-local (`v4-rmnet*`, `epdg*`, `ims*`, `p2p*`, `169.254.x.x`).
+  - Added HTTP `HEAD`, `/favicon.ico` (`204`), and `Range` (`206 Partial Content` + `Accept-Ranges: bytes`) support for reliable Android browser/DownloadManager pre-flight and resumable transfers.
+  - Enabled `ServerSocket.reuseAddress = true` and per-session `Semaphore` permits to prevent restart port/permit leaks.
+- **ChoirSync Rust Host & Discovery (`choirsync.rs`, `jni_bridge.rs`, `ChoirSyncListenerClient.kt`)**:
+  - Moved TCP client handling onto bounded worker threads (`MAX_TCP_WORKERS = 16`) so multi-MB track downloads never block `/api/discover`, `/api/time`, `/api/join`, or `/api/session.json`.
+  - Added `maintain_host_session()` to automatically rotate expired 15-minute pairing codes and prune stale disconnected members (>35s without heartbeat), refreshing `last_seen_ms` on `/api/session.json` polls.
+  - Added seamless token reconnect for both `Approved` and `Pending` members and distinct expired vs. incorrect pairing code errors.
+  - Improved UDP broadcast discovery (dual-probe burst) and LAN subnet scanner (up to 2 subnets, 420–450ms timeouts, full deduplication).
+- **ChoirSync Controls & Audio (`ChoirSyncScreen.kt`, `VesperAudioManager.kt`)**:
+  - Fixed onset-compensated Host seek (`clamped - hostTrackOnsetMs`) so singers remain phase-locked after scrubbing or 10-second jumps.
+  - Fixed collapsed Host dock Play/Pause toggle to pause/resume active sessions instead of restarting from 0ms.
+  - Added monotonic `playbackGeneration` guard in `VesperAudioManager` so stale `MediaPlayer` completion callbacks cannot corrupt active playback state during rapid song switches.
+  - Added Listener `lastSongId` stale-command guard on song transitions.
+
+### Improvements
+- Added **Previous Song** and **Next Song** buttons to the ChoirSync Host transport dock.
+- Removed boxed bordered containers around lyrics in **Host Focus Song** and **Singer** views for a clean, readable layout.
+- Extracted reusable `VesperCollapsibleAudioSection` in `VesperComponents.kt` and applied it consistently in both **ChoirSync** and **Library → ChoirSync**.
+- Added live pairing code expiry countdown on Host and upfront 6-digit code validation on Singer.
+
+### New Features
+- **Boxless Fullscreen Lyrics (`VesperFullscreenLyricsOverlay`)**: Distraction-free fullscreen lyrics mode accessible from both ChoirSync Host Focus and Singer views.
+- **Animated Interactive Tutorials (`InteractiveTutorial.kt`)**: 6 step-by-step animated walkthroughs (Getting Started, Worship Present & Displays, Library & Collapsible Audio, ChoirSync Host & Controls, Joining as Singer & Pairing, Offline QR Sharing) with progress indicators, Previous/Next/Skip/Exit controls, reduced-motion support, and direct "Try It Now" workflow launchers under **Settings → Interactive Tutorials**.

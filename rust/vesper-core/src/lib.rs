@@ -208,4 +208,54 @@ mod tests {
         assert!(!verify_lan_token(&tok, None));
         assert!(!verify_lan_token("", Some("ANYTHING")));
     }
+
+    #[test]
+    fn test_choirsync_maintenance_rotates_code_and_prunes_stale_members() {
+        use super::choirsync::{
+            handle_join_request, maintain_host_session, rotate_pairing_code, ChoirSyncSession,
+            MemberApproval, PAIRING_CODE_TTL_MS, STALE_MEMBER_TTL_MS,
+        };
+
+        let mut sess = ChoirSyncSession {
+            mode: "HOST".into(),
+            ..ChoirSyncSession::default()
+        };
+        let now = 1_700_000_000_000u64;
+        let code1 = rotate_pairing_code(&mut sess, now);
+
+        let joined = handle_join_request(
+            &mut sess,
+            "m-pending".into(),
+            "Ben".into(),
+            "Tenor".into(),
+            &code1,
+            None,
+            now + 500,
+        )
+        .unwrap();
+        assert_eq!(joined.approval, MemberApproval::Pending);
+
+        // Pending member can reconnect with their token even without re-entering code
+        let rejoined = handle_join_request(
+            &mut sess,
+            "m-pending".into(),
+            "Ben".into(),
+            "Tenor".into(),
+            "",
+            Some(&joined.token),
+            now + 1000,
+        )
+        .unwrap();
+        assert_eq!(rejoined.approval, MemberApproval::Pending);
+
+        // Maintenance after stale TTL prunes disconnected member
+        maintain_host_session(&mut sess, now + 1000 + STALE_MEMBER_TTL_MS + 1);
+        assert!(sess.members.is_empty());
+
+        // Maintenance after pairing TTL auto-rotates code
+        let after_ttl = now + PAIRING_CODE_TTL_MS + 10;
+        maintain_host_session(&mut sess, after_ttl);
+        assert_eq!(sess.pairing_code.len(), 6);
+        assert!(sess.pairing_code_expires_ms > after_ttl);
+    }
 }

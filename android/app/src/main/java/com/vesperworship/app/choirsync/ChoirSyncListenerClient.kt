@@ -22,6 +22,7 @@ import java.security.MessageDigest
 
 class PendingApprovalException(message: String = "Waiting for host approval") : Exception(message)
 class UnauthorizedSessionException(message: String = "Session authorization expired or revoked") : Exception(message)
+class InvalidPairingCodeException(message: String = "Incorrect or expired pairing code") : Exception(message)
 
 data class JoinHostResult(
     val memberId: String,
@@ -170,34 +171,35 @@ object ChoirSyncListenerClient {
         candidateIps.add("192.168.137.1")
         candidateIps.add("172.20.10.1")
 
-        val primaryIp = localIps.firstOrNull()
-        if (primaryIp != null) {
-            val parts = primaryIp.split(".")
+        for (localIp in localIps.take(2)) {
+            val parts = localIp.split(".")
             if (parts.size == 4) {
                 val prefix = "${parts[0]}.${parts[1]}.${parts[2]}"
                 for (hostNum in 1..254) {
                     val ip = "$prefix.$hostNum"
-                    if (ip != primaryIp) candidateIps.add(ip)
+                    if (ip != localIp) candidateIps.add(ip)
                 }
             }
         }
 
         val found = mutableListOf<DiscoveredHostUi>()
         val allCandidates = candidateIps.toList()
+        val priorityCount = minOf(12, allCandidates.size)
         val priorityHits = coroutineScope {
-            allCandidates.take(8).map { ip -> async(Dispatchers.IO) { probeHost(ip, port, 240) } }.awaitAll().filterNotNull()
+            allCandidates.take(priorityCount).map { ip -> async(Dispatchers.IO) { probeHost(ip, port, 420) } }.awaitAll().filterNotNull()
         }
-        if (priorityHits.isNotEmpty()) return@withContext priorityHits.distinctBy { it.hostIp }
+        found.addAll(priorityHits)
 
-        val batches = allCandidates.drop(8).chunked(128)
-        for (batch in batches) {
-            val hits = coroutineScope {
-                batch.map { ip ->
-                    async(Dispatchers.IO) { probeHost(ip, port, 260) }
-                }.awaitAll().filterNotNull()
+        if (found.isEmpty()) {
+            val batches = allCandidates.drop(priorityCount).chunked(64)
+            for (batch in batches) {
+                val hits = coroutineScope {
+                    batch.map { ip ->
+                        async(Dispatchers.IO) { probeHost(ip, port, 450) }
+                    }.awaitAll().filterNotNull()
+                }
+                found.addAll(hits)
             }
-            found.addAll(hits)
-            if (found.isNotEmpty()) break
         }
         found.distinctBy { it.hostIp }
     }
@@ -220,12 +222,19 @@ object ChoirSyncListenerClient {
             for (ni in interfaces) {
                 if (!ni.isUp || ni.isLoopback) continue
                 val name = ni.name.lowercase()
-                if (name.startsWith("rmnet") || name.startsWith("ccmni") || name.startsWith("tun")) continue
+                if (name.startsWith("rmnet") || name.startsWith("v4-rmnet") ||
+                    name.startsWith("ccmni") || name.startsWith("tun") ||
+                    name.startsWith("ppp") || name.startsWith("dummy") ||
+                    name.startsWith("epdg") || name.startsWith("ims") ||
+                    name.startsWith("p2p") || name.startsWith("clat")
+                ) continue
                 for (addr in ni.inetAddresses.toList()) {
                     if (addr is Inet4Address && !addr.isLoopbackAddress) {
                         val ip = addr.hostAddress ?: continue
                         if (isPrivateLanHost(ip)) {
-                            if (name.startsWith("wlan") || name.startsWith("ap") || name.startsWith("swlan")) {
+                            if (name.startsWith("wlan") || name.startsWith("ap") || name.startsWith("swlan") ||
+                                name.startsWith("softap") || name.startsWith("tether") || name.startsWith("bridge")
+                            ) {
                                 result.add(0, ip)
                             } else {
                                 result.add(ip)
@@ -444,6 +453,9 @@ object ChoirSyncListenerClient {
             val errMsg = errJson?.optString("error", "").orEmpty()
             if (code == 403 && status.equals("Pending", ignoreCase = true)) {
                 throw PendingApprovalException(errMsg.ifBlank { "Waiting for host approval" })
+            }
+            if (code == 401 && errMsg.contains("pairing code", ignoreCase = true)) {
+                throw InvalidPairingCodeException(errMsg)
             }
             if (code == 401 || code == 403) {
                 throw UnauthorizedSessionException(errMsg.ifBlank { "HTTP $code" })

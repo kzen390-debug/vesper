@@ -43,6 +43,29 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vesperworship.app.ui.theme.*
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.vesperworship.app.model.ChoirTrackUi
 
 /**
  * Restrained ambient light field behind obsidian surfaces so floating glass panels
@@ -442,6 +465,242 @@ fun VesperCompactScrubber(
                     radius = thumbRadius.toPx(),
                     center = Offset(activeW, cy)
                 )
+            }
+        }
+    }
+}
+
+
+/**
+ * Reusable collapsible audio parts section shared between ChoirSync Host and Library -> ChoirSync.
+ */
+@Composable
+fun VesperCollapsibleAudioSection(
+    tracks: List<ChoirTrackUi>,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    playingTrackId: String?,
+    onTogglePlay: (ChoirTrackUi) -> Unit,
+    onRemoveTrack: ((ChoirTrackUi) -> Unit)? = null,
+    accent: Color = ChoirCobalt,
+    modifier: Modifier = Modifier
+) {
+    if (tracks.isEmpty()) return
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = Color(0x99161E2E),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.09f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggleExpanded)
+        ) {
+            Row(
+                Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.GraphicEq, contentDescription = null, tint = accent, modifier = Modifier.size(15.dp))
+                    Text(
+                        "Audio Parts (${tracks.size}): ${tracks.joinToString(", ") { it.role }}",
+                        color = TextSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    contentDescription = if (expanded) "Collapse Audio Parts" else "Expand Audio Parts",
+                    tint = accent,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut()
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                tracks.forEach { track ->
+                    val isPlaying = playingTrackId == track.id
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = SlateElevated,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        Modifier
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(accent.copy(alpha = 0.2f))
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(track.role, color = accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(track.sourceLabel, color = TextTertiary, fontSize = 10.sp)
+                                }
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    track.label,
+                                    color = TextPrimary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { onTogglePlay(track) },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        if (isPlaying) Icons.Default.Stop else Icons.Default.PlayArrow,
+                                        contentDescription = if (isPlaying) "Stop" else "Play",
+                                        tint = if (isPlaying) StandbyAmber else accent
+                                    )
+                                }
+                                if (onRemoveTrack != null) {
+                                    IconButton(
+                                        onClick = { onRemoveTrack(track) },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = "Remove",
+                                            tint = TextTertiary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Clean, distraction-free, boxless Fullscreen Lyrics overlay shared between Host Focus Song and Singer views.
+ */
+@Composable
+fun VesperFullscreenLyricsOverlay(
+    title: String,
+    subtitle: String? = null,
+    lyrics: String,
+    accent: Color = ChoirCobalt,
+    onClose: () -> Unit,
+    onEdit: (() -> Unit)? = null
+) {
+    val lines = remember(lyrics) {
+        if (lyrics.isBlank()) emptyList() else lyrics.trim().lines()
+    }
+    val listState = rememberLazyListState()
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFF06080D))
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = title,
+                            color = TextPrimary,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (!subtitle.isNullOrBlank()) {
+                            Text(
+                                text = subtitle,
+                                color = accent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (onEdit != null) {
+                            IconButton(onClick = onEdit, modifier = Modifier.size(38.dp)) {
+                                Icon(Icons.Default.Edit, contentDescription = "Edit Lyrics", tint = accent)
+                            }
+                        }
+                        IconButton(onClick = onClose, modifier = Modifier.size(38.dp)) {
+                            Icon(Icons.Default.Close, contentDescription = "Exit Fullscreen", tint = TextPrimary)
+                        }
+                    }
+                }
+
+                if (lines.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No lyrics added for this song yet.",
+                            color = TextSecondary,
+                            fontSize = 16.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 28.dp, vertical = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(lines.size) { idx ->
+                            val line = lines[idx]
+                            if (line.isBlank()) {
+                                Spacer(Modifier.height(14.dp))
+                            } else {
+                                Text(
+                                    text = line,
+                                    color = TextPrimary,
+                                    fontSize = 23.sp,
+                                    lineHeight = 34.sp,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }

@@ -26,6 +26,7 @@ object VesperAudioManager {
     private var volume: Float = 1.0f
     private var muted: Boolean = false
     private var currentSpeed: Float = 1.0f
+    private val playbackGeneration = java.util.concurrent.atomic.AtomicLong(0L)
 
     fun isYouTubeUrl(url: String): Boolean {
         val lower = url.trim().lowercase()
@@ -92,9 +93,12 @@ object VesperAudioManager {
      * Prepare a MediaPlayer ahead of a scheduled sync timestamp so startPrewarmed()
      * fires with <10ms latency instead of blocking on MediaPlayer.prepare().
      */
+    fun currentGeneration(): Long = playbackGeneration.get()
+
     fun prewarmTrack(localPath: String, startPosMs: Int = 0, onCompletion: () -> Unit): Boolean {
         return runCatching {
             releasePrewarmed()
+            val myGen = playbackGeneration.incrementAndGet()
             val eff = if (muted) 0f else volume
             val mp = MediaPlayer().apply {
                 setAudioAttributes(
@@ -104,7 +108,11 @@ object VesperAudioManager {
                         .build()
                 )
                 setDataSource(localPath)
-                setOnCompletionListener { onCompletion() }
+                setOnCompletionListener {
+                    if (playbackGeneration.get() == myGen) {
+                        onCompletion()
+                    }
+                }
                 prepare()
                 setVolume(eff, eff)
                 if (startPosMs > 0 && startPosMs < duration) {
@@ -195,6 +203,7 @@ object VesperAudioManager {
     }
 
     fun stop() {
+        playbackGeneration.incrementAndGet()
         releasePrewarmed()
         runCatching {
             player?.stop()

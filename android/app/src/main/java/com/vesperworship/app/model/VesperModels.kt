@@ -199,25 +199,47 @@ fun parseVerses(raw: String): List<VerseUi> {
     }
 }
 
+fun isValidPrivateLanIp(ip: String?): Boolean {
+    val trimmed = ip?.trim() ?: return false
+    val parts = trimmed.split(".")
+    if (parts.size != 4) return false
+    val octets = parts.map { it.toIntOrNull() ?: return false }
+    if (octets.any { it !in 0..255 }) return false
+    val (a, b, _, _) = octets
+    if (a == 169 && b == 254) return false
+    return a == 10 ||
+        (a == 192 && b == 168) ||
+        (a == 172 && b in 16..31)
+}
+
 fun wifiOrHotspotLanIp(): String {
     return runCatching {
-        val candidates = NetworkInterface.getNetworkInterfaces().toList()
+        val candidates = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
             .filter { iface ->
                 val n = iface.name.lowercase()
                 iface.isUp && !iface.isLoopback &&
-                    !n.startsWith("rmnet") && !n.startsWith("ccmni") &&
-                    !n.startsWith("tun") && !n.startsWith("ppp") && !n.startsWith("dummy")
+                    !n.startsWith("rmnet") && !n.startsWith("v4-rmnet") &&
+                    !n.startsWith("ccmni") && !n.startsWith("tun") &&
+                    !n.startsWith("ppp") && !n.startsWith("dummy") &&
+                    !n.startsWith("epdg") && !n.startsWith("ims") &&
+                    !n.startsWith("p2p") && !n.startsWith("clat")
             }
         val preferred = candidates.sortedBy { iface ->
             val n = iface.name.lowercase()
             when {
-                n.startsWith("ap") || n.startsWith("swlan") -> 0
+                n.startsWith("ap") || n.startsWith("swlan") || n.startsWith("softap") ||
+                    n.startsWith("tether") || n.startsWith("bridge") || n.startsWith("rndis") -> 0
                 n.startsWith("wlan") -> 1
-                else -> 2
+                n.startsWith("eth") -> 2
+                else -> 3
             }
         }
         preferred.flatMap { it.inetAddresses.toList() }
-            .firstOrNull { it is Inet4Address && !it.isLoopbackAddress && it.isSiteLocalAddress }
-            ?.hostAddress ?: "Not on Wi-Fi/Hotspot"
+            .mapNotNull { addr ->
+                if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                    addr.hostAddress?.takeIf { isValidPrivateLanIp(it) }
+                } else null
+            }
+            .firstOrNull() ?: "Not on Wi-Fi/Hotspot"
     }.getOrDefault("Not on Wi-Fi/Hotspot")
 }

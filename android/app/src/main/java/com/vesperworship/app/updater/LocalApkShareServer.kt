@@ -23,12 +23,13 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import com.vesperworship.app.BuildConfig
+import com.vesperworship.app.model.isValidPrivateLanIp
 import com.vesperworship.app.model.wifiOrHotspotLanIp
-import java.io.BufferedInputStream
 import java.io.BufferedReader
 import java.io.File
-import java.io.FileInputStream
 import java.io.InputStreamReader
+import java.io.RandomAccessFile
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.security.SecureRandom
@@ -40,6 +41,8 @@ import java.util.concurrent.atomic.AtomicInteger
 
 data class ShareSessionInfo(
     val url: String,
+    val lanIp: String,
+    val port: Int,
     val token: String,
     val expiresAtMs: Long,
     val maxDownloads: Int,
@@ -63,9 +66,16 @@ object LocalApkShareServer {
     private var sessionExpiresAtMs: Long = 0L
     @Volatile
     private var activeUrl: String = ""
+    @Volatile
+    private var activeLanIp: String = ""
+    @Volatile
+    private var activePort: Int = 0
+    @Volatile
+    var lastStartError: String? = null
+        private set
+
     private val running = AtomicBoolean(false)
     private val downloadsServed = AtomicInteger(0)
-    private val clientPermits = Semaphore(MAX_CONCURRENT_CLIENTS)
     @Volatile
     private var acceptExecutor: ExecutorService? = null
     @Volatile
@@ -92,12 +102,36 @@ object LocalApkShareServer {
         return diff == 0
     }
 
+    internal fun parseByteRange(rangeHeader: String?, fileLength: Long): Pair<Long, Long>? {
+        if (rangeHeader.isNullOrBlank() || fileLength <= 0L) return null
+        val trimmed = rangeHeader.trim()
+        if (!trimmed.startsWith("bytes=", ignoreCase = true)) return null
+        val spec = trimmed.substring(6).substringBefore(',').trim()
+        val dash = spec.indexOf('-')
+        if (dash < 0) return null
+        val startStr = spec.substring(0, dash).trim()
+        val endStr = spec.substring(dash + 1).trim()
+        return if (startStr.isEmpty()) {
+            val suffixLen = endStr.toLongOrNull() ?: return null
+            if (suffixLen <= 0L) return null
+            val start = (fileLength - suffixLen).coerceAtLeast(0L)
+            start to (fileLength - 1L)
+        } else {
+            val start = startStr.toLongOrNull() ?: return null
+            val end = if (endStr.isEmpty()) fileLength - 1L else (endStr.toLongOrNull() ?: return null)
+            if (start < 0L || start >= fileLength || end < start) return null
+            start to end.coerceAtMost(fileLength - 1L)
+        }
+    }
+
     fun isRunning(): Boolean = running.get() && System.currentTimeMillis() < sessionExpiresAtMs
 
     fun currentSessionInfo(): ShareSessionInfo? {
         if (!running.get() || activeUrl.isBlank()) return null
         return ShareSessionInfo(
             url = activeUrl,
+            lanIp = activeLanIp,
+            port = activePort,
             token = activeToken,
             expiresAtMs = sessionExpiresAtMs,
             maxDownloads = MAX_DOWNLOADS,
@@ -106,13 +140,44 @@ object LocalApkShareServer {
     }
 
     fun start(context: Context, preferredPort: Int = 18780, ttlMs: Long = SESSION_TTL_MS): String? {
-        stop()
         val apkFile = File(context.applicationInfo.sourceDir)
-        if (!apkFile.exists() || !apkFile.canRead()) return null
-        val lanIp = wifiOrHotspotLanIp()
-        val ss = runCatching { ServerSocket(preferredPort) }
-            .getOrElse { runCatching { ServerSocket(0) }.getOrNull() }
-            ?: return null
+        return startWithApkFile(apkFile, preferredPort = preferredPort, ttlMs = ttlMs, overrideLanIp = null)
+    }
+
+    internal fun startWithApkFile(
+        apkFile: File,
+        preferredPort: Int = 18780,
+        ttlMs: Long = SESSION_TTL_MS,
+        overrideLanIp: String? = null
+    ): String? {
+        stop()
+        lastStartError = null
+        if (!apkFile.exists() || !apkFile.canRead()) {
+            lastStartError = "Unable to read the installed Vesper APK on this device."
+            return null
+        }
+        val lanIp = overrideLanIp ?: wifiOrHotspotLanIp()
+        if (!isValidPrivateLanIp(lanIp) && lanIp != "127.0.0.1") {
+            lastStartError = "Connect both devices to the same Wi-Fi or turn on Mobile Hotspot, then tap Retry."
+            return null
+        }
+        val ss = runCatching {
+            ServerSocket().apply {
+                reuseAddress = true
+                bind(InetSocketAddress(preferredPort))
+            }
+        }.getOrElse {
+            runCatching {
+                ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(0))
+                }
+            }.getOrNull()
+        }
+        if (ss == null) {
+            lastStartError = "Could not open a local sharing port. Close other sharing sessions and retry."
+            return null
+        }
 
         val token = generateSessionToken()
         val expiresAt = System.currentTimeMillis() + ttlMs.coerceIn(60_000L, 30L * 60L * 1000L)
@@ -123,9 +188,12 @@ object LocalApkShareServer {
         activeToken = token
         sessionExpiresAtMs = expiresAt
         activeUrl = shareUrl
+        activeLanIp = lanIp
+        activePort = actualPort
         downloadsServed.set(0)
         running.set(true)
 
+        val sessionPermits = Semaphore(MAX_CONCURRENT_CLIENTS)
         val acceptExec = Executors.newSingleThreadExecutor()
         val workers = Executors.newFixedThreadPool(MAX_CONCURRENT_CLIENTS)
         acceptExecutor = acceptExec
@@ -145,7 +213,7 @@ object LocalApkShareServer {
                 } catch (_: Throwable) {
                     break
                 }
-                if (!clientPermits.tryAcquire()) {
+                if (!sessionPermits.tryAcquire()) {
                     runCatching {
                         client.getOutputStream().write(
                             "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\nBusy"
@@ -159,7 +227,7 @@ object LocalApkShareServer {
                     try {
                         handleClient(client, apkFile, token, expiresAt)
                     } finally {
-                        clientPermits.release()
+                        sessionPermits.release()
                     }
                 }
             }
@@ -171,6 +239,8 @@ object LocalApkShareServer {
         running.set(false)
         activeToken = ""
         activeUrl = ""
+        activeLanIp = ""
+        activePort = 0
         sessionExpiresAtMs = 0L
         runCatching { serverSocket?.close() }
         serverSocket = null
@@ -194,7 +264,7 @@ object LocalApkShareServer {
         return null
     }
 
-    private fun writeSimpleResponse(socket: Socket, status: String, body: String) {
+    private fun writeSimpleResponse(socket: Socket, status: String, body: String, headOnly: Boolean = false) {
         val bytes = body.toByteArray(Charsets.UTF_8)
         val header = buildString {
             append("HTTP/1.1 $status\r\n")
@@ -205,7 +275,9 @@ object LocalApkShareServer {
         }
         val out = socket.getOutputStream()
         out.write(header.toByteArray(Charsets.UTF_8))
-        out.write(bytes)
+        if (!headOnly && bytes.isNotEmpty()) {
+            out.write(bytes)
+        }
         out.flush()
     }
 
@@ -215,66 +287,120 @@ object LocalApkShareServer {
             val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
             val reqLine = reader.readLine() ?: return
             val parts = reqLine.split(" ")
-            val method = parts.getOrNull(0).orEmpty()
+            val method = parts.getOrNull(0).orEmpty().uppercase()
             val rawPath = parts.getOrNull(1).orEmpty()
 
-            // Drain headers up to a sensible limit
+            var rangeHeader: String? = null
             var headerLines = 0
             while (headerLines < 48) {
                 val h = reader.readLine()
                 if (h.isNullOrEmpty()) break
+                if (h.startsWith("Range:", ignoreCase = true)) {
+                    rangeHeader = h.substringAfter(':').trim()
+                }
                 headerLines++
             }
 
-            if (method != "GET") {
+            if (method != "GET" && method != "HEAD") {
                 writeSimpleResponse(socket, "405 Method Not Allowed", "Method Not Allowed")
+                return
+            }
+            val headOnly = method == "HEAD"
+
+            val pathOnly = rawPath.substringBefore('?')
+            if (pathOnly == "/favicon.ico") {
+                val out = socket.getOutputStream()
+                out.write("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".toByteArray(Charsets.UTF_8))
+                out.flush()
                 return
             }
 
             val now = System.currentTimeMillis()
             if (!running.get() || now >= expiresAtMs) {
-                writeSimpleResponse(socket, "410 Gone", "Sharing session expired. Ask the sender to start a new share session.")
+                writeSimpleResponse(
+                    socket,
+                    "410 Gone",
+                    "Sharing session expired. Ask the sender to start a new share session.",
+                    headOnly = headOnly
+                )
                 return
             }
 
-            val pathOnly = rawPath.substringBefore('?')
             val fileName = "Vesper-v${BuildConfig.VERSION_NAME}.apk"
             val downloadPrefix = "/download/$expectedToken/"
 
             if (pathOnly.startsWith("/download/")) {
                 val suppliedPathToken = pathOnly.removePrefix("/download/").substringBefore('/')
                 if (!isTokenAuthorized(expectedToken, suppliedPathToken, now, expiresAtMs)) {
-                    writeSimpleResponse(socket, "403 Forbidden", "Invalid or expired sharing token.")
+                    writeSimpleResponse(socket, "403 Forbidden", "Invalid or expired sharing token.", headOnly = headOnly)
                     return
                 }
-                if (downloadsServed.incrementAndGet() > MAX_DOWNLOADS) {
-                    downloadsServed.decrementAndGet()
-                    writeSimpleResponse(socket, "429 Too Many Requests", "Session download limit reached.")
-                    return
+                val fileLength = apkFile.length()
+                val byteRange = if (rangeHeader != null) {
+                    val parsed = parseByteRange(rangeHeader, fileLength)
+                    if (parsed == null) {
+                        val out = socket.getOutputStream()
+                        out.write(
+                            "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */$fileLength\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                .toByteArray(Charsets.UTF_8)
+                        )
+                        out.flush()
+                        return
+                    }
+                    parsed
+                } else null
+
+                val startOffset = byteRange?.first ?: 0L
+                val endOffset = byteRange?.second ?: (fileLength - 1L).coerceAtLeast(0L)
+                val contentLength = if (fileLength == 0L) 0L else (endOffset - startOffset + 1L)
+
+                if (!headOnly && startOffset == 0L) {
+                    if (downloadsServed.incrementAndGet() > MAX_DOWNLOADS) {
+                        downloadsServed.decrementAndGet()
+                        writeSimpleResponse(socket, "429 Too Many Requests", "Session download limit reached.")
+                        return
+                    }
                 }
+
                 val out = socket.getOutputStream()
+                val statusLine = if (byteRange != null) "206 Partial Content" else "200 OK"
                 val header = buildString {
-                    append("HTTP/1.1 200 OK\r\n")
+                    append("HTTP/1.1 $statusLine\r\n")
                     append("Content-Type: application/vnd.android.package-archive\r\n")
                     append("Content-Disposition: attachment; filename=\"$fileName\"\r\n")
-                    append("Content-Length: ${apkFile.length()}\r\n")
+                    append("Accept-Ranges: bytes\r\n")
+                    if (byteRange != null) {
+                        append("Content-Range: bytes $startOffset-$endOffset/$fileLength\r\n")
+                    }
+                    append("Content-Length: $contentLength\r\n")
                     append("Cache-Control: no-store\r\n")
                     append("Connection: close\r\n\r\n")
                 }
                 out.write(header.toByteArray(Charsets.UTF_8))
-                BufferedInputStream(FileInputStream(apkFile)).use { input ->
-                    val buf = ByteArray(32 * 1024)
-                    while (running.get()) {
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        out.write(buf, 0, n)
+                if (!headOnly && contentLength > 0L) {
+                    RandomAccessFile(apkFile, "r").use { raf ->
+                        raf.seek(startOffset)
+                        val buf = ByteArray(32 * 1024)
+                        var remaining = contentLength
+                        while (running.get() && remaining > 0L) {
+                            val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                            val n = raf.read(buf, 0, toRead)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                            remaining -= n
+                        }
                     }
                 }
                 out.flush()
             } else if (pathOnly == "/") {
                 val suppliedToken = extractQueryToken(rawPath)
                 if (!isTokenAuthorized(expectedToken, suppliedToken, now, expiresAtMs)) {
-                    writeSimpleResponse(socket, "403 Forbidden", "Scan the QR code from the sender's Vesper app to access this link.")
+                    writeSimpleResponse(
+                        socket,
+                        "403 Forbidden",
+                        "Scan the QR code from the sender's Vesper app to access this link.",
+                        headOnly = headOnly
+                    )
                     return
                 }
                 val sizeMb = String.format("%.1f", apkFile.length() / (1024.0 * 1024.0))
@@ -283,20 +409,20 @@ object LocalApkShareServer {
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Install Vesper v${BuildConfig.VERSION_NAME}</title>
 <style>
-body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#05070B;color:#F8FAFC;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;padding:20px;box-sizing:border-box}
-.card{max-width:380px;width:100%;background:linear-gradient(180deg,#141923,#0C1018);border:1px solid rgba(255,255,255,.16);border-radius:24px;padding:28px 24px;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,.6)}
-.badge{display:inline-block;padding:4px 10px;border-radius:999px;background:rgba(59,130,246,.16);color:#93C5FD;font-size:12px;font-weight:600;margin-bottom:14px}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#08090C;color:#F5F2EB;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;padding:20px;box-sizing:border-box}
+.card{max-width:390px;width:100%;background:linear-gradient(180deg,#151821,#0D1017);border:1px solid rgba(255,255,255,.14);border-radius:24px;padding:28px 24px;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,.6)}
+.badge{display:inline-block;padding:4px 12px;border-radius:999px;background:rgba(212,175,55,.16);color:#E5C158;font-size:11px;font-weight:700;letter-spacing:.6px;margin-bottom:14px}
 h1{margin:0 0 8px;font-size:26px;letter-spacing:-.5px}
-p{margin:0 0 22px;color:#94A3B8;font-size:14px;line-height:1.5}
-a.btn{display:block;padding:15px 18px;border-radius:999px;background:linear-gradient(90deg,#3B82F6,#2563EB);color:#fff;text-decoration:none;font-weight:700;font-size:15px;box-shadow:0 8px 24px rgba(37,99,235,.35)}
-.meta{margin-top:14px;color:#64748B;font-size:12px}
+p{margin:0 0 22px;color:#9CA3AF;font-size:14px;line-height:1.5}
+a.btn{display:block;padding:15px 18px;border-radius:999px;background:#D4AF37;color:#0A0C10;text-decoration:none;font-weight:700;font-size:15px}
+.meta{margin-top:14px;color:#6B7280;font-size:12px;line-height:1.5}
 </style></head><body>
 <div class="card">
-<div class="badge">OFFLINE LOCAL SHARE • EXPIRES IN ~${minsLeft}m</div>
+<div class="badge">OFFLINE LOCAL SHARE • EXPIRES IN ~${minsLeft}M</div>
 <h1>Vesper v${BuildConfig.VERSION_NAME}</h1>
-<p>Direct local Wi-Fi transfer — no internet required. Tap below to download and install Vesper.</p>
+<p>Direct local Wi-Fi transfer — no internet required. Tap below to download and install Vesper on this Android device.</p>
 <a class="btn" href="${downloadPrefix}$fileName">Download Vesper APK ($sizeMb MB)</a>
-<div class="meta">After downloading, open the APK to install.</div>
+<div class="meta">Keep both devices on the same Wi-Fi or hotspot until download completes. Open the APK to install.</div>
 </div></body></html>"""
                 val bytes = html.toByteArray(Charsets.UTF_8)
                 val out = socket.getOutputStream()
@@ -308,10 +434,12 @@ a.btn{display:block;padding:15px 18px;border-radius:999px;background:linear-grad
                     append("Connection: close\r\n\r\n")
                 }
                 out.write(header.toByteArray(Charsets.UTF_8))
-                out.write(bytes)
+                if (!headOnly) {
+                    out.write(bytes)
+                }
                 out.flush()
             } else {
-                writeSimpleResponse(socket, "404 Not Found", "Not Found")
+                writeSimpleResponse(socket, "404 Not Found", "Not Found", headOnly = headOnly)
             }
         }
         runCatching { socket.close() }
@@ -321,7 +449,7 @@ a.btn{display:block;padding:15px 18px;border-radius:999px;background:linear-grad
         return runCatching {
             val hints = mapOf(
                 EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M,
-                EncodeHintType.MARGIN to 1
+                EncodeHintType.MARGIN to 2
             )
             val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, 0, 0, hints)
             val w = matrix.width
@@ -348,7 +476,7 @@ fun VesperQrCodeBox(
             .size(size)
             .clip(RoundedCornerShape(18.dp))
             .background(Color.White)
-            .padding(12.dp),
+            .padding(14.dp),
         contentAlignment = Alignment.Center
     ) {
         if (qr != null) {
