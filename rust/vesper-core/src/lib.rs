@@ -73,4 +73,107 @@ mod tests {
         assert!(is_newer_version("1.0.1", "v2.0.0"));
         assert!(!is_newer_version("2.0.0", "v2.0.0"));
     }
+
+    #[test]
+    fn test_choirsync_pairing_approval_and_revocation() {
+        use super::choirsync::{
+            approve_member, authorize_member, handle_join_request, remove_member,
+            rotate_pairing_code, AuthError, ChoirSyncSession, MemberApproval, MEMBER_TOKEN_TTL_MS,
+            PAIRING_CODE_TTL_MS,
+        };
+
+        let mut sess = ChoirSyncSession::default();
+        let now = 1_700_000_000_000u64;
+        let code = rotate_pairing_code(&mut sess, now);
+        assert_eq!(code.len(), 6);
+
+        // Wrong code rejected
+        assert!(handle_join_request(
+            &mut sess,
+            "m1".into(),
+            "Alice".into(),
+            "Soprano".into(),
+            "000000",
+            None,
+            now
+        )
+        .is_err());
+
+        // Expired code rejected
+        assert!(handle_join_request(
+            &mut sess,
+            "m1".into(),
+            "Alice".into(),
+            "Soprano".into(),
+            &code,
+            None,
+            now + PAIRING_CODE_TTL_MS + 1
+        )
+        .is_err());
+
+        // Valid code creates Pending member and token
+        let outcome = handle_join_request(
+            &mut sess,
+            "m1".into(),
+            "Alice".into(),
+            "Soprano".into(),
+            &code,
+            None,
+            now + 1000,
+        )
+        .unwrap();
+        assert_eq!(outcome.approval, MemberApproval::Pending);
+        assert_eq!(outcome.token.len(), 32);
+
+        // Pending member cannot access protected endpoints yet
+        assert_eq!(
+            authorize_member(&sess, &outcome.token, now + 2000).unwrap_err(),
+            AuthError::PendingApproval
+        );
+
+        // Host approves member
+        assert!(approve_member(&mut sess, "m1"));
+        let member = authorize_member(&sess, &outcome.token, now + 3000).unwrap();
+        assert_eq!(member.id, "m1");
+        assert_eq!(member.assigned_role, "Soprano");
+
+        // Seamless reconnect with valid token succeeds even without pairing code
+        let reconnected = handle_join_request(
+            &mut sess,
+            "m1".into(),
+            "Alice".into(),
+            "Soprano".into(),
+            "",
+            Some(&outcome.token),
+            now + 4000,
+        )
+        .unwrap();
+        assert_eq!(reconnected.approval, MemberApproval::Approved);
+
+        // Expired token rejected
+        assert_eq!(
+            authorize_member(&sess, &reconnected.token, now + 4000 + MEMBER_TOKEN_TTL_MS + 1)
+                .unwrap_err(),
+            AuthError::Unauthorized
+        );
+
+        // Revocation via remove_member immediately invalidates token
+        assert!(remove_member(&mut sess, "m1"));
+        assert_eq!(
+            authorize_member(&sess, &reconnected.token, now + 5000).unwrap_err(),
+            AuthError::Unauthorized
+        );
+    }
+
+    #[test]
+    fn test_lan_token_verification() {
+        use super::lan_server::{generate_lan_token, verify_lan_token};
+        let tok = generate_lan_token();
+        assert_eq!(tok.len(), 8);
+        assert!(verify_lan_token(&tok, Some(&tok)));
+        assert!(verify_lan_token(&tok, Some(&tok.to_lowercase())));
+        assert!(!verify_lan_token(&tok, Some("WRONG123")));
+        assert!(!verify_lan_token(&tok, None));
+        assert!(!verify_lan_token("", Some("ANYTHING")));
+    }
 }

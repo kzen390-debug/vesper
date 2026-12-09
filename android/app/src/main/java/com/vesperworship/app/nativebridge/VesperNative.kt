@@ -42,4 +42,8 @@ object VesperNative {
     external fun startLanServer(port: Int): Boolean
     external fun stopLanServer(): Boolean
     external fun isUpdateNewer(current: String, latest: String): Boolean
+    external fun approveChoirMember(memberId: String): String
+    external fun removeChoirMember(memberId: String): String
+    external fun rotateChoirPairingCode(): String
+    external fun rotateLanToken(): String
 }

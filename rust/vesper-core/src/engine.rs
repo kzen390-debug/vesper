@@ -115,6 +115,7 @@ pub struct UiStateResponse {
     pub state_sha256: String,
     pub lan_running: bool,
     pub lan_port: u16,
+    pub lan_token: String,
 }
 
 pub struct VesperEngine {
@@ -132,6 +133,7 @@ pub struct VesperEngine {
     state_sha256: String,
     pub lan_running: bool,
     pub lan_port: u16,
+    pub lan_token: String,
 }
 
 fn now_ms() -> u64 {
@@ -197,6 +199,7 @@ impl VesperEngine {
             state_sha256: String::new(),
             lan_running: false,
             lan_port: 18770,
+            lan_token: String::new(),
         };
         engine.load_from_disk();
         engine
@@ -572,6 +575,7 @@ impl VesperEngine {
             state_sha256: self.state_sha256.clone(),
             lan_running: self.lan_running,
             lan_port: self.lan_port,
+            lan_token: self.lan_token.clone(),
         }
     }
 }

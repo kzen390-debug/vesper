@@ -1178,7 +1178,7 @@ private fun OfflineShareQrDialog(
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text("Share Vesper Offline", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                Text("Local Wi-Fi / Hotspot • No Internet Needed", color = ChoirCobalt, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Text("Local Wi-Fi / Hotspot • Temporary 10-Min Token", color = ChoirCobalt, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             }
         },
         text = {

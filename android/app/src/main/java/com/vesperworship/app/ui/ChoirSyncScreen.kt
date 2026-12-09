@@ -46,6 +46,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vesperworship.app.choirsync.ChoirSyncListenerClient
+import com.vesperworship.app.choirsync.PendingApprovalException
+import com.vesperworship.app.choirsync.UnauthorizedSessionException
 import com.vesperworship.app.choirsync.OnlineSongResult
 import com.vesperworship.app.choirsync.OnlineSongsClient
 import com.vesperworship.app.choirsync.ClockSyncResult
@@ -120,6 +122,9 @@ fun ChoirSyncScreen(
     var singerName by remember { mutableStateOf(Build.MODEL ?: "Singer") }
     var preferredRole by remember { mutableStateOf("Soprano") }
     var manualHostIp by remember { mutableStateOf("") }
+    var pairingCodeInput by remember { mutableStateOf("") }
+    var authToken by remember { mutableStateOf("") }
+    var waitingApproval by remember { mutableStateOf(false) }
     var connectedHostIp by remember { mutableStateOf<String?>(null) }
     var connectedHostPort by remember { mutableIntStateOf(18765) }
     var clockSync by remember { mutableStateOf<ClockSyncResult?>(null) }
@@ -223,8 +228,9 @@ fun ChoirSyncScreen(
         var consecutiveFailures = 0
         var wasDisconnected = false
         while (connectedHostIp == ip) {
-            ChoirSyncListenerClient.pollSession(ip, connectedHostPort, memberId, preferredRole)
+            ChoirSyncListenerClient.pollSession(ip, connectedHostPort, memberId, preferredRole, authToken)
                 .onSuccess { snap ->
+                    waitingApproval = false
                     if (wasDisconnected || clockSync == null) {
                         wasDisconnected = false
                         ChoirSyncListenerClient.measureClockOffset(ip, connectedHostPort).onSuccess { csRes ->
@@ -258,20 +264,20 @@ fun ChoirSyncScreen(
                             lastScheduledStartMs = 0L
                             lastDriftMs = 0L
                             listenerReadiness = "Silent"
-                            ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, "Silent")
+                            ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, "Silent", authToken)
                         } else {
                             partHasNoAudio = false
                             val key = "${matchingTrack.id}:${matchingTrack.sha256}"
                             if (key != cachedTrackKey) {
                                 listenerReadiness = "Fetching"
-                                ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, "Fetching")
-                                ChoirSyncListenerClient.ensureTrackCachedVerified(context, ip, connectedHostPort, matchingTrack)
+                                ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, "Fetching", authToken)
+                                ChoirSyncListenerClient.ensureTrackCachedVerified(context, ip, connectedHostPort, matchingTrack, authToken)
                                     .onSuccess { path ->
                                         cachedTrackKey = key
                                         cachedTrackPath = path
                                         singerTrackOnsetMs = withContext(Dispatchers.IO) { VesperAudioManager.detectLeadingSilenceMs(path) }
                                         listenerReadiness = "Ready"
-                                        ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, "Ready")
+                                        ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, "Ready", authToken)
                                         if (snap.isPlaying && snap.startAtHostMs > 0L) {
                                             val hostNow = clockSync?.estimateHostNowMs() ?: System.currentTimeMillis()
                                             val calMs = state.choirSession.calibrationOffsetMs.toLong()
@@ -282,7 +288,7 @@ fun ChoirSyncScreen(
                                             if (ok) {
                                                 listenerPlaying = true
                                                 listenerReadiness = "Playing"
-                                                ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, "Playing")
+                                                ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, "Playing", authToken)
                                             }
                                         }
                                     }
@@ -292,7 +298,7 @@ fun ChoirSyncScreen(
                                     }
                             } else {
                                 listenerReadiness = if (listenerPlaying) "Playing" else "Ready"
-                                ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, listenerReadiness)
+                                ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, listenerReadiness, authToken)
                             }
                         }
                     }
@@ -325,7 +331,7 @@ fun ChoirSyncScreen(
                                     if (ok) {
                                         lastDriftMs = 0L
                                         listenerReadiness = "Playing"
-                                        ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, "Playing")
+                                        ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, "Playing", authToken)
                                     }
                                 }
                             } else {
@@ -337,7 +343,7 @@ fun ChoirSyncScreen(
                                 if (ok) {
                                     lastDriftMs = 0L
                                     listenerReadiness = "Playing"
-                                    ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, "Playing")
+                                    ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, "Playing", authToken)
                                 }
                             }
                         }
@@ -369,14 +375,33 @@ fun ChoirSyncScreen(
                         lastScheduledStartMs = 0L
                         lastDriftMs = 0L
                         listenerReadiness = if (cachedTrackPath != null) "Ready" else "Assigned"
-                        ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, listenerReadiness)
+                        ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, listenerReadiness, authToken)
                     }
                 }
-                .onFailure {
-                    consecutiveFailures++
-                    if (consecutiveFailures >= 3) {
-                        reconnecting = true
-                        wasDisconnected = true
+                .onFailure { err ->
+                    when (err) {
+                        is PendingApprovalException -> {
+                            waitingApproval = true
+                            reconnecting = false
+                            consecutiveFailures = 0
+                            statusBanner = "Waiting for Host to approve your join request..."
+                        }
+                        is UnauthorizedSessionException -> {
+                            waitingApproval = false
+                            authToken = ""
+                            connectedHostIp = null
+                            remoteSession = null
+                            VesperAudioManager.stop()
+                            listenerPlaying = false
+                            statusBanner = "Session authorization expired or removed by Host."
+                        }
+                        else -> {
+                            consecutiveFailures++
+                            if (consecutiveFailures >= 3) {
+                                reconnecting = true
+                                wasDisconnected = true
+                            }
+                        }
                     }
                 }
             delay(280)
@@ -1004,6 +1029,19 @@ fun ChoirSyncScreen(
                                         Text("Connected Singers (${members.size})", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
                                         Text("Controls", color = ChoirCobalt, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable { showMembersInDock = false })
                                     }
+                                    if (state.choirSession.pairingCode.isNotBlank()) {
+                                        Surface(shape = RoundedCornerShape(12.dp), color = Color(0xCC111A29), border = BorderStroke(1.dp, ChoirCobalt.copy(alpha = 0.4f)), modifier = Modifier.fillMaxWidth()) {
+                                            Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                                Column {
+                                                    Text("Pairing Code (15 min)", color = TextSecondary, fontSize = 11.sp)
+                                                    Text(state.choirSession.pairingCode, color = ChoirCobalt, fontWeight = FontWeight.Bold, fontSize = 20.sp, letterSpacing = 4.sp)
+                                                }
+                                                VesperPillChip(label = "New Code", selected = false, accent = ChoirCobalt) {
+                                                    onApplyJson(VesperNative.rotateChoirPairingCode())
+                                                }
+                                            }
+                                        }
+                                    }
                                     if (members.isEmpty()) {
                                         Text(
                                             "No singers connected yet. Turn on Broadcast Server and have choir members tap Join as Singer on the same Wi-Fi or Hotspot.",
@@ -1015,14 +1053,26 @@ fun ChoirSyncScreen(
                                         members.forEach { member ->
                                             Surface(shape = RoundedCornerShape(12.dp), color = Color(0xCC111722), border = BorderStroke(1.dp, SubtleHairline), modifier = Modifier.fillMaxWidth()) {
                                                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                                        Text(member.name, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
-                                                        Text(
-                                                            "${member.assignedRole} • ${member.readiness}",
-                                                            color = if (member.readiness == "Ready" || member.readiness == "Playing") ChoirCobalt else StandbyAmber,
-                                                            fontSize = 11.5.sp,
-                                                            fontWeight = FontWeight.Bold
-                                                        )
+                                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                                        Column(Modifier.weight(1f)) {
+                                                            Text(member.name, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
+                                                            Text(
+                                                                if (member.approval == "Pending") "Pending Host Approval • ${member.assignedRole}" else "${member.assignedRole} • ${member.readiness}",
+                                                                color = if (member.approval == "Pending") StandbyAmber else if (member.readiness == "Ready" || member.readiness == "Playing") ChoirCobalt else TextSecondary,
+                                                                fontSize = 11.5.sp,
+                                                                fontWeight = FontWeight.Bold
+                                                            )
+                                                        }
+                                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                            if (member.approval == "Pending") {
+                                                                VesperPillChip(label = "Approve", selected = true, accent = ChoirCobalt) {
+                                                                    onApplyJson(VesperNative.approveChoirMember(member.id))
+                                                                }
+                                                            }
+                                                            VesperPillChip(label = "Remove", selected = false, accent = LiveRed) {
+                                                                onApplyJson(VesperNative.removeChoirMember(member.id))
+                                                            }
+                                                        }
                                                     }
                                                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                         VOCAL_ROLES.take(5).forEach { role ->
@@ -1280,6 +1330,7 @@ fun ChoirSyncScreen(
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text("Join Your Choir Director", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                                 OutlinedTextField(value = singerName, onValueChange = { singerName = it }, label = { Text("Your Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                OutlinedTextField(value = pairingCodeInput, onValueChange = { pairingCodeInput = it.filter { ch -> ch.isDigit() }.take(6) }, label = { Text("6-Digit Host Pairing Code") }, placeholder = { Text("Ask Choir Director for code") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                                 Text("Preferred Vocal Part (Director can reassign anytime):", color = TextSecondary, fontSize = 12.sp)
                                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     VOCAL_ROLES.take(5).forEach { role ->
@@ -1315,12 +1366,18 @@ fun ChoirSyncScreen(
                                 modifier = Modifier.fillMaxWidth().clickable {
                                     scope.launch {
                                         statusBanner = "Joining ${host.name}..."
-                                        ChoirSyncListenerClient.joinHost(host.hostIp, host.port, memberId, singerName, preferredRole)
-                                            .onSuccess { assigned ->
-                                                preferredRole = assigned
+                                        ChoirSyncListenerClient.joinHost(host.hostIp, host.port, memberId, singerName, preferredRole, pairingCodeInput, authToken)
+                                            .onSuccess { res ->
+                                                preferredRole = res.assignedRole
+                                                authToken = res.token
+                                                waitingApproval = !res.approval.equals("Approved", ignoreCase = true)
                                                 connectedHostPort = host.port
                                                 connectedHostIp = host.hostIp
-                                                statusBanner = "Connected to ${host.name} • Assigned: $assigned"
+                                                statusBanner = if (waitingApproval) {
+                                                    "Join request sent to ${host.name} • Waiting for Host approval"
+                                                } else {
+                                                    "Connected to ${host.name} • Assigned: ${res.assignedRole}"
+                                                }
                                             }
                                             .onFailure { statusBanner = "Could not connect: ${it.message}" }
                                     }
@@ -1348,12 +1405,18 @@ fun ChoirSyncScreen(
                                         if (ip.isBlank()) return@OutlinedButton
                                         scope.launch {
                                             statusBanner = "Connecting to $ip:18765..."
-                                            ChoirSyncListenerClient.joinHost(ip, 18765, memberId, singerName, preferredRole)
-                                                .onSuccess { assigned ->
-                                                    preferredRole = assigned
+                                            ChoirSyncListenerClient.joinHost(ip, 18765, memberId, singerName, preferredRole, pairingCodeInput, authToken)
+                                                .onSuccess { res ->
+                                                    preferredRole = res.assignedRole
+                                                    authToken = res.token
+                                                    waitingApproval = !res.approval.equals("Approved", ignoreCase = true)
                                                     connectedHostPort = 18765
                                                     connectedHostIp = ip
-                                                    statusBanner = "Connected! Assigned part: $assigned"
+                                                    statusBanner = if (waitingApproval) {
+                                                        "Join request sent • Waiting for Host approval"
+                                                    } else {
+                                                        "Connected! Assigned part: ${res.assignedRole}"
+                                                    }
                                                 }
                                                 .onFailure { statusBanner = "Connection failed: ${it.message}" }
                                         }

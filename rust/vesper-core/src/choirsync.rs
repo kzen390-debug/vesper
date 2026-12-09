@@ -6,13 +6,17 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, UdpSocket};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const CHOIRSYNC_UDP_PORT: u16 = 18764;
 pub const CHOIRSYNC_TCP_PORT: u16 = 18765;
+pub const PAIRING_CODE_TTL_MS: u64 = 15 * 60 * 1000;
+pub const MEMBER_TOKEN_TTL_MS: u64 = 8 * 60 * 60 * 1000;
+
+static ENTROPY_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChoirTrack {
@@ -54,18 +58,21 @@ pub struct DiscoveredHost {
     pub last_seen_ms: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum MemberReadiness {
+    #[default]
     Assigned,
     Fetching,
     Ready,
     Playing,
 }
 
-impl Default for MemberReadiness {
-    fn default() -> Self {
-        MemberReadiness::Assigned
-    }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum MemberApproval {
+    #[default]
+    Pending,
+    Approved,
+    Denied,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -75,6 +82,12 @@ pub struct ChoirMember {
     pub assigned_role: String,
     #[serde(default)]
     pub readiness: MemberReadiness,
+    #[serde(default)]
+    pub approval: MemberApproval,
+    #[serde(skip_serializing, default)]
+    pub token_hash: String,
+    #[serde(default)]
+    pub token_expires_ms: u64,
     pub last_seen_ms: u64,
 }
 
@@ -92,6 +105,10 @@ pub struct ChoirSyncSession {
     pub start_at_host_ms: u64,
     pub start_position_ms: u64,
     pub calibration_offset_ms: i32,
+    #[serde(default)]
+    pub pairing_code: String,
+    #[serde(default)]
+    pub pairing_code_expires_ms: u64,
     pub members: Vec<ChoirMember>,
     pub discovered_hosts: Vec<DiscoveredHost>,
 }
@@ -111,10 +128,28 @@ impl Default for ChoirSyncSession {
             start_at_host_ms: 0,
             start_position_ms: 0,
             calibration_offset_ms: 0,
+            pairing_code: String::new(),
+            pairing_code_expires_ms: 0,
             members: Vec::new(),
             discovered_hosts: Vec::new(),
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthError {
+    Unauthorized,
+    PendingApproval,
+    Denied,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JoinOutcome {
+    pub member_id: String,
+    pub assigned_role: String,
+    pub approval: MemberApproval,
+    pub token: String,
+    pub token_expires_ms: u64,
 }
 
 pub fn now_ms() -> u64 {
@@ -122,6 +157,201 @@ pub fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+pub fn random_bytes_32() -> [u8; 32] {
+    let mut seed = [0u8; 32];
+    let mut got_os = false;
+    if let Ok(mut f) = fs::File::open("/dev/urandom") {
+        if f.read_exact(&mut seed).is_ok() {
+            got_os = true;
+        }
+    }
+    let mut hasher = Sha256::new();
+    if got_os {
+        hasher.update(seed);
+    }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = ENTROPY_COUNTER.fetch_add(1, Ordering::SeqCst);
+    hasher.update(nanos.to_le_bytes());
+    hasher.update(seq.to_le_bytes());
+    hasher.update(std::process::id().to_le_bytes());
+    let digest = hasher.finalize();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest[..32]);
+    out
+}
+
+pub fn generate_pairing_code() -> String {
+    let bytes = random_bytes_32();
+    let val = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) % 1_000_000;
+    format!("{:06}", val)
+}
+
+pub fn generate_session_token() -> String {
+    let bytes = random_bytes_32();
+    bytes[..16].iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+pub fn hash_token(token: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(token.as_bytes());
+    h.finalize().iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+pub fn constant_time_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() || ab.is_empty() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (x, y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+pub fn rotate_pairing_code(session: &mut ChoirSyncSession, now: u64) -> String {
+    let code = generate_pairing_code();
+    session.pairing_code = code.clone();
+    session.pairing_code_expires_ms = now.saturating_add(PAIRING_CODE_TTL_MS);
+    code
+}
+
+pub fn ensure_pairing_code(session: &mut ChoirSyncSession, now: u64) {
+    if session.pairing_code.len() != 6 || now >= session.pairing_code_expires_ms {
+        rotate_pairing_code(session, now);
+    }
+}
+
+pub fn approve_member(session: &mut ChoirSyncSession, member_id: &str) -> bool {
+    if let Some(m) = session.members.iter_mut().find(|m| m.id == member_id) {
+        m.approval = MemberApproval::Approved;
+        session.manifest_rev += 1;
+        return true;
+    }
+    false
+}
+
+pub fn remove_member(session: &mut ChoirSyncSession, member_id: &str) -> bool {
+    let before = session.members.len();
+    session.members.retain(|m| m.id != member_id);
+    if session.members.len() != before {
+        session.manifest_rev += 1;
+        return true;
+    }
+    false
+}
+
+pub fn authorize_member<'a>(
+    session: &'a ChoirSyncSession,
+    token: &str,
+    now: u64,
+) -> Result<&'a ChoirMember, AuthError> {
+    if token.trim().is_empty() {
+        return Err(AuthError::Unauthorized);
+    }
+    let candidate_hash = hash_token(token.trim());
+    let member = session
+        .members
+        .iter()
+        .find(|m| constant_time_eq(&m.token_hash, &candidate_hash))
+        .ok_or(AuthError::Unauthorized)?;
+    if now >= member.token_expires_ms {
+        return Err(AuthError::Unauthorized);
+    }
+    match member.approval {
+        MemberApproval::Approved => Ok(member),
+        MemberApproval::Pending => Err(AuthError::PendingApproval),
+        MemberApproval::Denied => Err(AuthError::Denied),
+    }
+}
+
+pub fn handle_join_request(
+    session: &mut ChoirSyncSession,
+    mid: String,
+    mname: String,
+    pref: String,
+    code: &str,
+    existing_token: Option<&str>,
+    now: u64,
+) -> Result<JoinOutcome, &'static str> {
+    if let Some(tok) = existing_token {
+        if !tok.trim().is_empty() {
+            let tok_hash = hash_token(tok.trim());
+            if let Some(m) = session.members.iter_mut().find(|m| {
+                m.id == mid
+                    && constant_time_eq(&m.token_hash, &tok_hash)
+                    && now < m.token_expires_ms
+                    && m.approval == MemberApproval::Approved
+            }) {
+                let new_token = generate_session_token();
+                m.name = mname;
+                m.last_seen_ms = now;
+                m.token_hash = hash_token(&new_token);
+                m.token_expires_ms = now.saturating_add(MEMBER_TOKEN_TTL_MS);
+                return Ok(JoinOutcome {
+                    member_id: m.id.clone(),
+                    assigned_role: m.assigned_role.clone(),
+                    approval: m.approval.clone(),
+                    token: new_token,
+                    token_expires_ms: m.token_expires_ms,
+                });
+            }
+        }
+    }
+
+    if session.pairing_code.is_empty()
+        || now >= session.pairing_code_expires_ms
+        || !constant_time_eq(code.trim(), &session.pairing_code)
+    {
+        return Err("Invalid or expired pairing code");
+    }
+
+    let token = generate_session_token();
+    let token_hash = hash_token(&token);
+    let expires_ms = now.saturating_add(MEMBER_TOKEN_TTL_MS);
+
+    if let Some(m) = session.members.iter_mut().find(|m| m.id == mid) {
+        m.name = mname;
+        m.last_seen_ms = now;
+        m.token_hash = token_hash;
+        m.token_expires_ms = expires_ms;
+        if m.approval == MemberApproval::Denied {
+            m.approval = MemberApproval::Pending;
+        }
+        return Ok(JoinOutcome {
+            member_id: m.id.clone(),
+            assigned_role: m.assigned_role.clone(),
+            approval: m.approval.clone(),
+            token,
+            token_expires_ms: expires_ms,
+        });
+    }
+
+    session.members.push(ChoirMember {
+        id: mid.clone(),
+        name: mname,
+        assigned_role: pref.clone(),
+        readiness: MemberReadiness::Assigned,
+        approval: MemberApproval::Pending,
+        token_hash,
+        token_expires_ms: expires_ms,
+        last_seen_ms: now,
+    });
+    session.manifest_rev += 1;
+
+    Ok(JoinOutcome {
+        member_id: mid,
+        assigned_role: pref,
+        approval: MemberApproval::Pending,
+        token,
+        token_expires_ms: expires_ms,
+    })
 }
 
 pub fn sha256_file_hex(path: &Path) -> String {
@@ -133,7 +363,11 @@ pub fn sha256_file_hex(path: &Path) -> String {
     h.finalize().iter().map(|b| format!("{:02x}", b)).collect()
 }
 
-fn write_wav_tones(path: &Path, freqs_per_beat: &[Vec<f32>], beat_secs: f32) -> std::io::Result<()> {
+fn write_wav_tones(
+    path: &Path,
+    freqs_per_beat: &[Vec<f32>],
+    beat_secs: f32,
+) -> std::io::Result<()> {
     let sample_rate: u32 = 22050;
     let samples_per_beat = (sample_rate as f32 * beat_secs) as usize;
     let total_samples = samples_per_beat * freqs_per_beat.len();
@@ -189,11 +423,49 @@ pub fn ensure_demo_tracks(data_dir: Option<&Path>) -> Vec<ChoirTrack> {
     let audio_dir = dir.join("tracks");
     let _ = fs::create_dir_all(&audio_dir);
 
-    let soprano = vec![vec![392.0], vec![370.0], vec![329.6], vec![293.7], vec![392.0], vec![440.0], vec![493.9], vec![493.9]];
-    let alto    = vec![vec![293.7], vec![293.7], vec![246.9], vec![246.9], vec![293.7], vec![293.7], vec![293.7], vec![293.7]];
-    let tenor   = vec![vec![246.9], vec![220.0], vec![196.0], vec![196.0], vec![246.9], vec![220.0], vec![196.0], vec![196.0]];
-    let bass    = vec![vec![196.0], vec![146.8], vec![164.8], vec![196.0], vec![196.0], vec![146.8], vec![196.0], vec![196.0]];
-    let full: Vec<Vec<f32>> = (0..8).map(|i| vec![soprano[i][0], alto[i][0], tenor[i][0], bass[i][0]]).collect();
+    let soprano = vec![
+        vec![392.0],
+        vec![370.0],
+        vec![329.6],
+        vec![293.7],
+        vec![392.0],
+        vec![440.0],
+        vec![493.9],
+        vec![493.9],
+    ];
+    let alto = vec![
+        vec![293.7],
+        vec![293.7],
+        vec![246.9],
+        vec![246.9],
+        vec![293.7],
+        vec![293.7],
+        vec![293.7],
+        vec![293.7],
+    ];
+    let tenor = vec![
+        vec![246.9],
+        vec![220.0],
+        vec![196.0],
+        vec![196.0],
+        vec![246.9],
+        vec![220.0],
+        vec![196.0],
+        vec![196.0],
+    ];
+    let bass = vec![
+        vec![196.0],
+        vec![146.8],
+        vec![164.8],
+        vec![196.0],
+        vec![196.0],
+        vec![146.8],
+        vec![196.0],
+        vec![196.0],
+    ];
+    let full: Vec<Vec<f32>> = (0..8)
+        .map(|i| vec![soprano[i][0], alto[i][0], tenor[i][0], bass[i][0]])
+        .collect();
 
     let defs = [
         ("trk-demo-full", "Full Mix", "Doxology - Full SATB Mix.wav", full),
@@ -263,6 +535,26 @@ fn parse_query_params(req_line: &str) -> HashMap<String, String> {
     map
 }
 
+fn extract_auth_token(req: &str, params: &HashMap<String, String>) -> Option<String> {
+    for line in req.lines().skip(1) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = trimmed.split_once(':') {
+            if name.eq_ignore_ascii_case("Authorization") {
+                let v = value.trim();
+                if let Some(tok) = v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")) {
+                    if !tok.trim().is_empty() {
+                        return Some(tok.trim().to_string());
+                    }
+                }
+            }
+        }
+    }
+    params.get("token").filter(|t| !t.trim().is_empty()).cloned()
+}
+
 fn url_decode(s: &str) -> String {
     let replaced = s.replace('+', " ");
     let bytes = replaced.as_bytes();
@@ -284,10 +576,23 @@ fn url_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
+fn write_json_response(stream: &mut impl Write, status: &str, body: &str) {
+    let resp = format!(
+        "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{}",
+        status,
+        body.len(),
+        body
+    );
+    let _ = stream.write_all(resp.as_bytes());
+}
+
 pub fn start_host_services(
     session: Arc<Mutex<ChoirSyncSession>>,
     songs_ref: Arc<Mutex<Vec<ChoirSong>>>,
 ) -> bool {
+    if let Ok(mut s) = session.lock() {
+        ensure_pairing_code(&mut s, now_ms());
+    }
     if HOST_RUNNING.load(Ordering::SeqCst) {
         return true;
     }
@@ -312,11 +617,12 @@ pub fn start_host_services(
                         let msg = String::from_utf8_lossy(&buf[..n]);
                         if msg.starts_with("VESPER_DISCOVER:") {
                             let nonce = msg.trim_start_matches("VESPER_DISCOVER:").trim();
-                            let (name, port, song) = sess_udp
+                            let (name, port) = sess_udp
                                 .lock()
-                                .map(|s| (s.host_name.clone(), s.host_port, s.active_song_title.clone()))
-                                .unwrap_or_else(|_| ("Vesper Host".into(), CHOIRSYNC_TCP_PORT, String::new()));
-                            let reply = format!("VESPER_HOST|{}|{}|{}|{}", nonce, name, port, song);
+                                .map(|s| (s.host_name.clone(), s.host_port))
+                                .unwrap_or_else(|_| ("Vesper Host".into(), CHOIRSYNC_TCP_PORT));
+                            // Do not expose active song, members, or pairing credentials in broadcast discovery.
+                            let reply = format!("VESPER_HOST|{}|{}|{}|Pairing Required", nonce, name, port);
                             let _ = socket.send_to(reply.as_bytes(), peer);
                         }
                     }
@@ -331,59 +637,93 @@ pub fn start_host_services(
         while HOST_RUNNING.load(Ordering::SeqCst) {
             match tcp_listener.accept() {
                 Ok((mut stream, _)) => {
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
-                    let mut buf = [0u8; 2048];
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(1200)));
+                    let mut buf = [0u8; 4096];
                     let n = stream.read(&mut buf).unwrap_or(0);
                     let req = String::from_utf8_lossy(&buf[..n]);
                     let first_line = req.lines().next().unwrap_or("");
-                    let path_only = first_line.split_whitespace().nth(1).unwrap_or("/").split('?').next().unwrap_or("/");
-
-                    if path_only == "/api/time" {
-                        let body = format!("{{\"host_now_ms\":{}}}", now_ms());
-                        let resp = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{}",
-                            body.len(), body
+                    let method = first_line.split_whitespace().next().unwrap_or("");
+                    if method != "GET" {
+                        write_json_response(
+                            &mut stream,
+                            "405 Method Not Allowed",
+                            "{\"error\":\"Method not allowed\"}",
                         );
-                        let _ = stream.write_all(resp.as_bytes());
-                    } else if path_only == "/api/join" {
-                        let params = parse_query_params(first_line);
-                        let mid = params.get("id").cloned().unwrap_or_else(|| format!("m-{}", now_ms()));
-                        let mname = params.get("name").cloned().filter(|s| !s.is_empty()).unwrap_or_else(|| "Singer".into());
-                        let pref = params.get("role").cloned().filter(|s| !s.is_empty()).unwrap_or_else(|| "Full Mix".into());
+                        let _ = stream.flush();
+                        continue;
+                    }
+                    let path_only = first_line
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or("/")
+                        .split('?')
+                        .next()
+                        .unwrap_or("/");
+                    let params = parse_query_params(first_line);
+                    let token = extract_auth_token(&req, &params);
+                    let now = now_ms();
 
-                        let assigned = if let Ok(mut s) = sess_tcp.lock() {
-                            let now = now_ms();
-                            if let Some(m) = s.members.iter_mut().find(|m| m.id == mid) {
-                                m.name = mname;
-                                m.last_seen_ms = now;
-                                m.assigned_role.clone()
-                            } else {
-                                s.members.push(ChoirMember {
-                                    id: mid.clone(),
-                                    name: mname,
-                                    assigned_role: pref.clone(),
-                                    readiness: MemberReadiness::Assigned,
-                                    last_seen_ms: now,
-                                });
-                                s.manifest_rev += 1;
-                                pref
-                            }
-                        } else {
-                            pref
-                        };
+                    if path_only == "/api/discover" {
+                        let (name, port) = sess_tcp
+                            .lock()
+                            .map(|s| (s.host_name.clone(), s.host_port))
+                            .unwrap_or_else(|_| ("Vesper Choir Host".into(), CHOIRSYNC_TCP_PORT));
                         let body = serde_json::json!({
-                            "member_id": mid,
-                            "assigned_role": assigned,
-                            "host_now_ms": now_ms()
-                        }).to_string();
-                        let resp = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{}",
-                            body.len(), body
-                        );
-                        let _ = stream.write_all(resp.as_bytes());
+                            "host_name": name,
+                            "port": port,
+                            "pairing_required": true
+                        })
+                        .to_string();
+                        write_json_response(&mut stream, "200 OK", &body);
+                    } else if path_only == "/api/time" {
+                        let body = format!("{{\"host_now_ms\":{}}}", now);
+                        write_json_response(&mut stream, "200 OK", &body);
+                    } else if path_only == "/api/join" {
+                        let mid = params
+                            .get("id")
+                            .cloned()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| format!("m-{}", now));
+                        let mname = params
+                            .get("name")
+                            .cloned()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| "Singer".into());
+                        let pref = params
+                            .get("role")
+                            .cloned()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| "Full Mix".into());
+                        let code = params.get("code").map(|s| s.as_str()).unwrap_or("");
+
+                        let join_res = sess_tcp.lock().map_err(|_| "Session lock error").and_then(|mut s| {
+                            handle_join_request(&mut s, mid, mname, pref, code, token.as_deref(), now)
+                        });
+                        match join_res {
+                            Ok(outcome) => {
+                                let approval_str = match outcome.approval {
+                                    MemberApproval::Approved => "Approved",
+                                    MemberApproval::Pending => "Pending",
+                                    MemberApproval::Denied => "Denied",
+                                };
+                                let body = serde_json::json!({
+                                    "member_id": outcome.member_id,
+                                    "assigned_role": outcome.assigned_role,
+                                    "approval": approval_str,
+                                    "token": outcome.token,
+                                    "token_expires_ms": outcome.token_expires_ms,
+                                    "host_now_ms": now_ms()
+                                })
+                                .to_string();
+                                write_json_response(&mut stream, "200 OK", &body);
+                            }
+                            Err(msg) => {
+                                let body = serde_json::json!({ "error": msg }).to_string();
+                                write_json_response(&mut stream, "403 Forbidden", &body);
+                            }
+                        }
                     } else if path_only == "/api/member_status" {
-                        let params = parse_query_params(first_line);
-                        let mid = params.get("id").cloned().unwrap_or_default();
+                        let requested_id = params.get("id").cloned().unwrap_or_default();
                         let st = params.get("state").cloned().unwrap_or_default();
                         let readiness = match st.as_str() {
                             "Fetching" => MemberReadiness::Fetching,
@@ -391,81 +731,202 @@ pub fn start_host_services(
                             "Playing" => MemberReadiness::Playing,
                             _ => MemberReadiness::Assigned,
                         };
-                        if let Ok(mut s) = sess_tcp.lock() {
-                            if let Some(m) = s.members.iter_mut().find(|m| m.id == mid) {
-                                m.readiness = readiness;
-                                m.last_seen_ms = now_ms();
+                        let auth_outcome = sess_tcp.lock().ok().map(|mut s| {
+                            let tok_str = token.as_deref().unwrap_or("");
+                            let authorized_id = authorize_member(&s, tok_str, now).map(|m| m.id.clone());
+                            match authorized_id {
+                                Ok(auth_id) => {
+                                    if !requested_id.is_empty() && auth_id != requested_id {
+                                        return Err(AuthError::Denied);
+                                    }
+                                    if let Some(m) = s.members.iter_mut().find(|m| m.id == auth_id) {
+                                        m.readiness = readiness;
+                                        m.last_seen_ms = now;
+                                    }
+                                    Ok(())
+                                }
+                                Err(e) => Err(e),
+                            }
+                        });
+                        match auth_outcome {
+                            Some(Ok(())) => {
+                                write_json_response(&mut stream, "200 OK", "{\"ok\":true}");
+                            }
+                            Some(Err(AuthError::PendingApproval)) => {
+                                write_json_response(
+                                    &mut stream,
+                                    "403 Forbidden",
+                                    "{\"status\":\"Pending\",\"error\":\"Waiting for host approval\"}",
+                                );
+                            }
+                            Some(Err(AuthError::Denied)) => {
+                                write_json_response(
+                                    &mut stream,
+                                    "403 Forbidden",
+                                    "{\"status\":\"Denied\",\"error\":\"Forbidden\"}",
+                                );
+                            }
+                            _ => {
+                                write_json_response(
+                                    &mut stream,
+                                    "401 Unauthorized",
+                                    "{\"error\":\"Unauthorized\"}",
+                                );
                             }
                         }
-                        let body = "{\"ok\":true}";
-                        let resp = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{}",
-                            body.len(), body
-                        );
-                        let _ = stream.write_all(resp.as_bytes());
                     } else if let Some(track_id) = path_only.strip_prefix("/api/track/") {
+                        let auth_ok = sess_tcp
+                            .lock()
+                            .ok()
+                            .map(|s| authorize_member(&s, token.as_deref().unwrap_or(""), now).is_ok())
+                            .unwrap_or(false);
+                        if !auth_ok {
+                            write_json_response(
+                                &mut stream,
+                                "401 Unauthorized",
+                                "{\"error\":\"Unauthorized track access\"}",
+                            );
+                            let _ = stream.flush();
+                            continue;
+                        }
                         let file_path = songs_ref.lock().ok().and_then(|songs| {
-                            songs.iter().flat_map(|s| s.tracks.iter()).find(|t| t.id == track_id).map(|t| t.local_path.clone())
+                            songs
+                                .iter()
+                                .flat_map(|s| s.tracks.iter())
+                                .find(|t| t.id == track_id)
+                                .map(|t| t.local_path.clone())
                         });
                         if let Some(fp) = file_path {
                             if let Ok(bytes) = fs::read(&fp) {
-                                let ct = if fp.ends_with(".wav") { "audio/wav" } else if fp.ends_with(".m4a") { "audio/mp4" } else { "audio/mpeg" };
+                                let ct = if fp.ends_with(".wav") {
+                                    "audio/wav"
+                                } else if fp.ends_with(".m4a") {
+                                    "audio/mp4"
+                                } else {
+                                    "audio/mpeg"
+                                };
                                 let header = format!(
                                     "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-                                    ct, bytes.len()
+                                    ct,
+                                    bytes.len()
                                 );
                                 let _ = stream.write_all(header.as_bytes());
                                 let _ = stream.write_all(&bytes);
                             } else {
-                                let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found");
+                                write_json_response(
+                                    &mut stream,
+                                    "404 Not Found",
+                                    "{\"error\":\"Track file not found\"}",
+                                );
                             }
                         } else {
-                            let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found");
+                            write_json_response(
+                                &mut stream,
+                                "404 Not Found",
+                                "{\"error\":\"Track not found\"}",
+                            );
+                        }
+                    } else if path_only == "/api/session.json" {
+                        let auth_check = sess_tcp.lock().ok().map(|s| {
+                            let res = authorize_member(&s, token.as_deref().unwrap_or(""), now);
+                            match res {
+                                Ok(member) => Ok((s.clone(), member.id.clone(), member.assigned_role.clone())),
+                                Err(e) => Err(e),
+                            }
+                        });
+                        match auth_check {
+                            Some(Ok((s, auth_member_id, assigned_role))) => {
+                                let active_song_opt = songs_ref
+                                    .lock()
+                                    .ok()
+                                    .and_then(|songs| songs.iter().find(|x| x.id == s.active_song_id).cloned());
+                                let active_song_lyrics = active_song_opt
+                                    .as_ref()
+                                    .map(|x| x.lyrics.clone())
+                                    .unwrap_or_default();
+                                let active_tracks: Vec<serde_json::Value> = active_song_opt
+                                    .map(|song| {
+                                        song.tracks
+                                            .into_iter()
+                                            .map(|t| {
+                                                serde_json::json!({
+                                                    "id": t.id,
+                                                    "role": t.role,
+                                                    "label": t.label,
+                                                    "sha256": t.sha256,
+                                                    "duration_ms": t.duration_ms,
+                                                    "source_label": t.source_label
+                                                })
+                                            })
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                let approved_members: Vec<serde_json::Value> = s
+                                    .members
+                                    .iter()
+                                    .filter(|m| m.approval == MemberApproval::Approved)
+                                    .map(|m| {
+                                        serde_json::json!({
+                                            "id": m.id,
+                                            "name": m.name,
+                                            "assigned_role": m.assigned_role,
+                                            "readiness": m.readiness
+                                        })
+                                    })
+                                    .collect();
+                                let payload = serde_json::json!({
+                                    "host_name": s.host_name,
+                                    "host_now_ms": now_ms(),
+                                    "manifest_rev": s.manifest_rev,
+                                    "fresh_track_distributed": s.fresh_track_distributed,
+                                    "active_song_id": s.active_song_id,
+                                    "active_song_title": s.active_song_title,
+                                    "active_song_lyrics": active_song_lyrics,
+                                    "is_playing": s.is_playing,
+                                    "start_at_host_ms": s.start_at_host_ms,
+                                    "start_position_ms": s.start_position_ms,
+                                    "member_id": auth_member_id,
+                                    "assigned_role": assigned_role,
+                                    "members": approved_members,
+                                    "active_tracks": active_tracks
+                                })
+                                .to_string();
+                                write_json_response(&mut stream, "200 OK", &payload);
+                            }
+                            Some(Err(AuthError::PendingApproval)) => {
+                                write_json_response(
+                                    &mut stream,
+                                    "403 Forbidden",
+                                    "{\"status\":\"Pending\",\"error\":\"Waiting for host approval\"}",
+                                );
+                            }
+                            Some(Err(AuthError::Denied)) => {
+                                write_json_response(
+                                    &mut stream,
+                                    "403 Forbidden",
+                                    "{\"status\":\"Denied\",\"error\":\"Access denied by host\"}",
+                                );
+                            }
+                            _ => {
+                                write_json_response(
+                                    &mut stream,
+                                    "401 Unauthorized",
+                                    "{\"error\":\"Unauthorized\"}",
+                                );
+                            }
                         }
                     } else {
-                        let payload = {
-                            let s = sess_tcp.lock().ok().map(|g| g.clone()).unwrap_or_default();
-                            let active_song_opt = songs_ref
-                                .lock()
-                                .ok()
-                                .and_then(|songs| songs.iter().find(|x| x.id == s.active_song_id).cloned());
-                            let active_song_lyrics = active_song_opt.as_ref().map(|x| x.lyrics.clone()).unwrap_or_default();
-                            let active_tracks: Vec<serde_json::Value> = active_song_opt
-                                .map(|song| {
-                                    song.tracks.into_iter().map(|t| serde_json::json!({
-                                        "id": t.id,
-                                        "role": t.role,
-                                        "label": t.label,
-                                        "sha256": t.sha256,
-                                        "duration_ms": t.duration_ms,
-                                        "source_label": t.source_label
-                                    })).collect()
-                                })
-                                .unwrap_or_default();
-                            serde_json::json!({
-                                "host_name": s.host_name,
-                                "host_now_ms": now_ms(),
-                                "manifest_rev": s.manifest_rev,
-                                "fresh_track_distributed": s.fresh_track_distributed,
-                                "active_song_id": s.active_song_id,
-                                "active_song_title": s.active_song_title,
-                                "active_song_lyrics": active_song_lyrics,
-                                "is_playing": s.is_playing,
-                                "start_at_host_ms": s.start_at_host_ms,
-                                "start_position_ms": s.start_position_ms,
-                                "members": s.members,
-                                "active_tracks": active_tracks
-                            }).to_string()
-                        };
-                        let resp = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{}",
-                            payload.len(), payload
+                        write_json_response(
+                            &mut stream,
+                            "404 Not Found",
+                            "{\"error\":\"Not found\"}",
                         );
-                        let _ = stream.write_all(resp.as_bytes());
                     }
                     let _ = stream.flush();
                 }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(25)),
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(25))
+                }
                 Err(_) => thread::sleep(Duration::from_millis(80)),
             }
         }
@@ -478,12 +939,17 @@ pub fn stop_host_services() {
 }
 
 pub fn probe_lan_hosts_once() -> Vec<DiscoveredHost> {
-    let Ok(socket) = UdpSocket::bind("0.0.0.0:0") else { return Vec::new() };
+    let Ok(socket) = UdpSocket::bind("0.0.0.0:0") else {
+        return Vec::new();
+    };
     let _ = socket.set_broadcast(true);
     let _ = socket.set_read_timeout(Some(Duration::from_millis(650)));
     let nonce = format!("{}", now_ms() % 1_000_000);
     let probe = format!("VESPER_DISCOVER:{}", nonce);
-    let _ = socket.send_to(probe.as_bytes(), format!("255.255.255.255:{}", CHOIRSYNC_UDP_PORT));
+    let _ = socket.send_to(
+        probe.as_bytes(),
+        format!("255.255.255.255:{}", CHOIRSYNC_UDP_PORT),
+    );
 
     let mut found = Vec::new();
     let mut buf = [0u8; 512];

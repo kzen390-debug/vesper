@@ -2263,7 +2263,7 @@ private fun ThemesOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
 private fun MoreOperatorTab(state: VesperUiState, hasExternalDisplay: Boolean, onApply: (String) -> Unit) {
     val clipboard = LocalClipboardManager.current
     val lanIp = remember { wifiOrHotspotLanIp() }
-    val lanUrl = "http://$lanIp:${state.lanPort}"
+    val lanUrl = if (state.lanToken.isNotBlank()) "http://$lanIp:${state.lanPort}/?token=${state.lanToken}" else "http://$lanIp:${state.lanPort}"
     var copied by remember { mutableStateOf(false) }
     var noteTitle by remember(state.noteTitle) { mutableStateOf(state.noteTitle) }
     var noteBody by remember(state.noteBody) { mutableStateOf(state.noteBody) }
@@ -2289,6 +2289,23 @@ private fun MoreOperatorTab(state: VesperUiState, hasExternalDisplay: Boolean, o
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             VesperQrCodeBox(content = lanUrl, size = 156.dp)
+                            if (state.lanToken.isNotBlank()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "Access Code: ${state.lanToken}",
+                                        color = StageChampagne,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    TextButton(onClick = { onApply(VesperNative.rotateLanToken()) }) {
+                                        Text("New Code", color = TextSecondary, fontSize = 12.sp)
+                                    }
+                                }
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()

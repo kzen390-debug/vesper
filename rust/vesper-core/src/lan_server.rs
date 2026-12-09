@@ -1,3 +1,4 @@
+use crate::choirsync::{constant_time_eq, random_bytes_32};
 use crate::engine::VesperEngine;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -7,6 +8,52 @@ use std::thread;
 use std::time::Duration;
 
 static SERVER_RUNNING: AtomicBool = AtomicBool::new(false);
+
+const TOKEN_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+pub fn generate_lan_token() -> String {
+    let bytes = random_bytes_32();
+    bytes[..8]
+        .iter()
+        .map(|b| TOKEN_ALPHABET[(*b as usize) % TOKEN_ALPHABET.len()] as char)
+        .collect()
+}
+
+pub fn extract_lan_token(req: &str) -> Option<String> {
+    let first_line = req.lines().next().unwrap_or("");
+    let path = first_line.split_whitespace().nth(1).unwrap_or("/");
+    if let Some((_, qs)) = path.split_once('?') {
+        for pair in qs.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                if k == "token" && !v.trim().is_empty() {
+                    return Some(v.trim().to_string());
+                }
+            }
+        }
+    }
+    for line in req.lines().skip(1) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((name, val)) = trimmed.split_once(':') {
+            if name.eq_ignore_ascii_case("X-Vesper-Token") && !val.trim().is_empty() {
+                return Some(val.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+pub fn verify_lan_token(expected: &str, supplied: Option<&str>) -> bool {
+    if expected.trim().is_empty() {
+        return false;
+    }
+    match supplied {
+        Some(tok) => constant_time_eq(&tok.trim().to_ascii_uppercase(), &expected.trim().to_ascii_uppercase()),
+        None => false,
+    }
+}
 
 const RECEIVER_HTML: &str = r##"<!doctype html>
 <html lang="en">
@@ -23,9 +70,25 @@ const RECEIVER_HTML: &str = r##"<!doctype html>
   .body{max-width:88vw;width:100%;white-space:pre-line;word-wrap:break-word;overflow-wrap:break-word}
   .title-slide{font-size:clamp(30px,5.2vw,72px);font-weight:700;letter-spacing:-.01em}
   .badge{position:fixed;bottom:14px;right:18px;font-family:monospace;font-size:11px;color:#8D99A8;opacity:.55}
+  .gate{position:fixed;inset:0;background:rgba(5,7,11,.94);display:none;align-items:center;justify-content:center;z-index:20;font-family:system-ui,sans-serif}
+  .gate-card{background:#121722;border:1px solid rgba(212,163,89,.35);border-radius:18px;padding:28px 24px;max-width:360px;width:90%;text-align:center}
+  .gate-card h2{margin:0 0 8px;color:#F5F2EB;font-size:20px}
+  .gate-card p{margin:0 0 16px;color:#94A3B8;font-size:13px;line-height:1.5}
+  .gate-card input{width:100%;box-sizing:border-box;padding:12px 14px;border-radius:10px;border:1px solid rgba(255,255,255,.18);background:#090C12;color:#F5F2EB;font-size:18px;letter-spacing:.18em;text-align:center;text-transform:uppercase;margin-bottom:12px}
+  .gate-card button{width:100%;padding:12px 16px;border:none;border-radius:10px;background:#D4A359;color:#0B0E11;font-weight:700;font-size:15px;cursor:pointer}
+  .gate-err{color:#FCA5A5;font-size:12px;margin-top:8px;min-height:16px}
 </style>
 </head>
 <body>
+<div class="gate" id="gate">
+  <div class="gate-card">
+    <h2>Vesper Receiver Access</h2>
+    <p>Enter the 8-character receiver code shown in Worship Present &rarr; Display (or scan the QR code).</p>
+    <input id="codeInput" type="text" maxlength="16" placeholder="ACCESS CODE" autocomplete="off"/>
+    <button id="codeBtn">Connect Display</button>
+    <div class="gate-err" id="gateErr"></div>
+  </div>
+</div>
 <div class="wrap" id="wrap">
   <div id="logoWrap" style="display:none;margin-bottom:20px;"><svg width="112" height="112" viewBox="0 0 112 112" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="vg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#1A2639"/><stop offset="100%" stop-color="#0A101B"/></linearGradient></defs><rect x="4" y="4" width="104" height="104" rx="26" fill="url(#vg)" stroke="#D4A359" stroke-width="2.5"/><path d="M30 32 L56 82 L82 32" fill="none" stroke="#F5F2EB" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/><circle cx="56" cy="34" r="5" fill="#D4A359"/></svg></div>
   <div id="title" class="title">VESPER</div>
@@ -47,6 +110,35 @@ const fonts = {
 };
 const weights = { normal: '400', medium: '600', bold: '700' };
 
+const urlParams = new URLSearchParams(window.location.search);
+let accessToken = (urlParams.get('token') || sessionStorage.getItem('vesper_lan_token') || '').trim().toUpperCase();
+if (accessToken) {
+  sessionStorage.setItem('vesper_lan_token', accessToken);
+}
+
+const gateEl = document.getElementById('gate');
+const codeInput = document.getElementById('codeInput');
+const codeBtn = document.getElementById('codeBtn');
+const gateErr = document.getElementById('gateErr');
+
+function showGate(msg) {
+  gateEl.style.display = 'flex';
+  gateErr.textContent = msg || '';
+}
+function hideGate() {
+  gateEl.style.display = 'none';
+  gateErr.textContent = '';
+}
+
+codeBtn.addEventListener('click', () => {
+  const val = (codeInput.value || '').trim().toUpperCase();
+  if (!val) { gateErr.textContent = 'Please enter the access code.'; return; }
+  accessToken = val;
+  sessionStorage.setItem('vesper_lan_token', accessToken);
+  poll();
+});
+codeInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') codeBtn.click(); });
+
 function fitBody(el, basePx) {
   let px = basePx;
   el.style.fontSize = px + 'px';
@@ -58,8 +150,18 @@ function fitBody(el, basePx) {
 }
 
 async function poll(){
+  if (!accessToken) {
+    showGate('');
+    return;
+  }
   try{
-    const r = await fetch('/api/live.json',{cache:'no-store'});
+    const r = await fetch('/api/live.json?token=' + encodeURIComponent(accessToken), {cache:'no-store'});
+    if (r.status === 401 || r.status === 403) {
+      showGate('Invalid or expired access code.');
+      return;
+    }
+    if (!r.ok) return;
+    hideGate();
     const d = await r.json();
     const b = document.body;
     const w = document.getElementById('wrap');
@@ -68,6 +170,7 @@ async function poll(){
     const badge = document.getElementById('badge');
     const logoWrap = document.getElementById('logoWrap');
     const [bg, fg, acc] = themes[d.theme_id] || themes.obsidian;
+    const bgUrl = `/api/bg?token=${encodeURIComponent(accessToken)}&t=${d.updated_at_ms || 0}`;
     if(d.status === 'BLACKOUT'){
       b.classList.add('blackout');
       logoWrap.style.display = 'none';
@@ -75,8 +178,8 @@ async function poll(){
     } else if(d.status === 'LOGO'){
       b.classList.remove('blackout');
       const hasBg = d.custom_bg_path && d.custom_bg_path.length > 0;
-      if (hasBg && d.status !== 'BLACKOUT') {
-        b.style.background = `linear-gradient(rgba(6,9,14,0.52),rgba(6,9,14,0.62)), url('/api/bg?t=${d.updated_at_ms || 0}') center/cover no-repeat`;
+      if (hasBg) {
+        b.style.background = `linear-gradient(rgba(6,9,14,0.52),rgba(6,9,14,0.62)), url('${bgUrl}') center/cover no-repeat`;
       } else {
         b.style.background = bg;
       }
@@ -96,8 +199,8 @@ async function poll(){
     } else if(d.status === 'LIVE' && d.slide){
       b.classList.remove('blackout');
       const hasBg = d.custom_bg_path && d.custom_bg_path.length > 0;
-      if (hasBg && d.status !== 'BLACKOUT') {
-        b.style.background = `linear-gradient(rgba(6,9,14,0.52),rgba(6,9,14,0.62)), url('/api/bg?t=${d.updated_at_ms || 0}') center/cover no-repeat`;
+      if (hasBg) {
+        b.style.background = `linear-gradient(rgba(6,9,14,0.52),rgba(6,9,14,0.62)), url('${bgUrl}') center/cover no-repeat`;
       } else {
         b.style.background = bg;
       }
@@ -122,14 +225,12 @@ async function poll(){
         c.textContent = page;
         fitBody(c, Math.round(56 * (d.scale_percent || 100) / 100));
       } else if (isHymn) {
-        // Lyrics-only slide: no repeated title header!
         t.style.display = 'none';
         c.className = 'body';
         c.style.color = fg;
         c.textContent = page;
         fitBody(c, Math.round(46 * (d.scale_percent || 100) / 100));
       } else {
-        // Scripture slide
         t.style.display = 'block';
         t.textContent = d.slide.title + (d.slide.subtitle ? '  •  ' + d.slide.subtitle : '');
         c.className = 'body';
@@ -142,8 +243,8 @@ async function poll(){
     } else {
       b.classList.remove('blackout');
       const hasBg = d.custom_bg_path && d.custom_bg_path.length > 0;
-      if (hasBg && d.status !== 'BLACKOUT') {
-        b.style.background = `linear-gradient(rgba(6,9,14,0.52),rgba(6,9,14,0.62)), url('/api/bg?t=${d.updated_at_ms || 0}') center/cover no-repeat`;
+      if (hasBg) {
+        b.style.background = `linear-gradient(rgba(6,9,14,0.52),rgba(6,9,14,0.62)), url('${bgUrl}') center/cover no-repeat`;
       } else {
         b.style.background = bg;
       }
@@ -165,9 +266,26 @@ poll();
 </body>
 </html>"##;
 
+pub fn rotate_lan_token(engine: Arc<Mutex<VesperEngine>>) -> String {
+    let tok = generate_lan_token();
+    if let Ok(mut g) = engine.lock() {
+        g.lan_token = tok.clone();
+    }
+    tok
+}
+
 pub fn start_server(engine: Arc<Mutex<VesperEngine>>, port: u16) -> bool {
-    if SERVER_RUNNING.load(Ordering::SeqCst) { return true; }
-    let Ok(listener) = TcpListener::bind(format!("0.0.0.0:{}", port)) else { return false };
+    if let Ok(mut g) = engine.lock() {
+        if g.lan_token.is_empty() {
+            g.lan_token = generate_lan_token();
+        }
+    }
+    if SERVER_RUNNING.load(Ordering::SeqCst) {
+        return true;
+    }
+    let Ok(listener) = TcpListener::bind(format!("0.0.0.0:{}", port)) else {
+        return false;
+    };
     let _ = listener.set_nonblocking(true);
     SERVER_RUNNING.store(true, Ordering::SeqCst);
     if let Ok(mut g) = engine.lock() {
@@ -178,45 +296,133 @@ pub fn start_server(engine: Arc<Mutex<VesperEngine>>, port: u16) -> bool {
         while SERVER_RUNNING.load(Ordering::SeqCst) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-                    let mut buf = [0u8; 1024];
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(600)));
+                    let mut buf = [0u8; 2048];
                     let n = stream.read(&mut buf).unwrap_or(0);
                     let req = String::from_utf8_lossy(&buf[..n]);
-                    if req.starts_with("GET /api/bg") {
-                        let bg_path = engine.lock().map(|g| g.custom_bg_path()).unwrap_or_default();
-                        if !bg_path.is_empty() {
-                            if let Ok(bytes) = std::fs::read(&bg_path) {
-                                let mime = if bg_path.to_lowercase().ends_with(".png") { "image/png" } else { "image/jpeg" };
-                                let hdr = format!("HTTP/1.1 200 OK\r\nContent-Type: {}\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", mime, bytes.len());
-                                let _ = stream.write_all(hdr.as_bytes());
-                                let _ = stream.write_all(&bytes);
-                                continue;
-                            }
-                        }
-                        let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    let first_line = req.lines().next().unwrap_or("");
+                    let method = first_line.split_whitespace().next().unwrap_or("");
+                    if method != "GET" {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
                         continue;
                     }
-                    let (ct, body) = if req.starts_with("GET /api/live.json") {
-                        let json = engine.lock().ok().and_then(|g| serde_json::to_string(&g.live_snapshot()).ok()).unwrap_or_else(|| "{}".into());
-                        ("application/json; charset=utf-8", json)
+                    let path_only = first_line
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or("/")
+                        .split('?')
+                        .next()
+                        .unwrap_or("/");
+                    let supplied_tok = extract_lan_token(&req);
+
+                    if path_only == "/api/bg" {
+                        let auth_and_bg = engine.lock().ok().map(|g| {
+                            (
+                                verify_lan_token(&g.lan_token, supplied_tok.as_deref()),
+                                g.custom_bg_path(),
+                            )
+                        });
+                        match auth_and_bg {
+                            Some((true, bg_path)) if !bg_path.is_empty() => {
+                                if let Ok(bytes) = std::fs::read(&bg_path) {
+                                    let mime = if bg_path.to_lowercase().ends_with(".png") {
+                                        "image/png"
+                                    } else {
+                                        "image/jpeg"
+                                    };
+                                    let hdr = format!(
+                                        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                        mime,
+                                        bytes.len()
+                                    );
+                                    let _ = stream.write_all(hdr.as_bytes());
+                                    let _ = stream.write_all(&bytes);
+                                    continue;
+                                }
+                                let _ = stream.write_all(
+                                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                );
+                            }
+                            Some((false, _)) => {
+                                let _ = stream.write_all(
+                                    b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                );
+                            }
+                            _ => {
+                                let _ = stream.write_all(
+                                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                );
+                            }
+                        }
+                        continue;
+                    }
+
+                    if path_only == "/api/live.json" {
+                        let auth_and_json = engine.lock().ok().map(|g| {
+                            let ok = verify_lan_token(&g.lan_token, supplied_tok.as_deref());
+                            let json = if ok {
+                                serde_json::to_string(&g.live_snapshot()).unwrap_or_else(|_| "{}".into())
+                            } else {
+                                "{\"error\":\"Unauthorized\"}".into()
+                            };
+                            (ok, json)
+                        });
+                        match auth_and_json {
+                            Some((true, json)) => {
+                                let resp = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{}",
+                                    json.len(),
+                                    json
+                                );
+                                let _ = stream.write_all(resp.as_bytes());
+                            }
+                            _ => {
+                                let body = "{\"error\":\"Unauthorized\"}";
+                                let resp = format!(
+                                    "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{}",
+                                    body.len(),
+                                    body
+                                );
+                                let _ = stream.write_all(resp.as_bytes());
+                            }
+                        }
+                        let _ = stream.flush();
+                        continue;
+                    }
+
+                    if path_only == "/" {
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{}",
+                            RECEIVER_HTML.len(),
+                            RECEIVER_HTML
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
                     } else {
-                        ("text/html; charset=utf-8", RECEIVER_HTML.to_string())
-                    };
-                    let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{}", ct, body.len(), body);
-                    let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
                     let _ = stream.flush();
                 }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(60)),
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(60))
+                }
                 Err(_) => thread::sleep(Duration::from_millis(120)),
             }
         }
-        if let Ok(mut g) = engine.lock() { g.lan_running = false; }
+        if let Ok(mut g) = engine.lock() {
+            g.lan_running = false;
+        }
     });
     true
 }
 
 pub fn stop_server(engine: Arc<Mutex<VesperEngine>>) -> bool {
     SERVER_RUNNING.store(false, Ordering::SeqCst);
-    if let Ok(mut g) = engine.lock() { g.lan_running = false; }
+    if let Ok(mut g) = engine.lock() {
+        g.lan_running = false;
+    }
     true
 }

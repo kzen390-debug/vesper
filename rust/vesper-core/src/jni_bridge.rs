@@ -327,6 +327,9 @@ pub extern "system" fn Java_com_vesperworship_app_nativebridge_VesperNative_setC
         }
     }
     if m.eq_ignore_ascii_case("HOST") {
+        if let Ok(mut s) = sess.lock() {
+            choirsync::ensure_pairing_code(&mut s, choirsync::now_ms());
+        }
         choirsync::start_host_services(sess, get_songs_mirror());
     } else {
         choirsync::stop_host_services();
@@ -559,6 +562,57 @@ pub extern "system" fn Java_com_vesperworship_app_nativebridge_VesperNative_setC
     if let Ok(mut g) = eng.lock() {
         g.set_custom_bg_path(p);
     }
+    let json = state_json(&eng);
+    ret_str(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_vesperworship_app_nativebridge_VesperNative_approveChoirMember(
+    mut env: JNIEnv,
+    _c: JClass,
+    member_id: JString,
+) -> jstring {
+    let mid = jstr(&mut env, member_id);
+    if let Ok(mut s) = get_choir_session().lock() {
+        choirsync::approve_member(&mut s, &mid);
+    }
+    let json = state_json(&get_engine());
+    ret_str(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_vesperworship_app_nativebridge_VesperNative_removeChoirMember(
+    mut env: JNIEnv,
+    _c: JClass,
+    member_id: JString,
+) -> jstring {
+    let mid = jstr(&mut env, member_id);
+    if let Ok(mut s) = get_choir_session().lock() {
+        choirsync::remove_member(&mut s, &mid);
+    }
+    let json = state_json(&get_engine());
+    ret_str(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_vesperworship_app_nativebridge_VesperNative_rotateChoirPairingCode(
+    mut env: JNIEnv,
+    _c: JClass,
+) -> jstring {
+    if let Ok(mut s) = get_choir_session().lock() {
+        choirsync::rotate_pairing_code(&mut s, choirsync::now_ms());
+    }
+    let json = state_json(&get_engine());
+    ret_str(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_vesperworship_app_nativebridge_VesperNative_rotateLanToken(
+    mut env: JNIEnv,
+    _c: JClass,
+) -> jstring {
+    let eng = get_engine();
+    lan_server::rotate_lan_token(eng.clone());
     let json = state_json(&eng);
     ret_str(&mut env, &json)
 }

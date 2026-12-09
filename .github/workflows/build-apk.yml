@@ -1,16 +1,23 @@
-name: Build and Release Vesper APK
+name: Vesper CI & Production Release
 
 on:
   push:
+    branches: [ main, "hardening/**" ]
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+  pull_request:
     branches: [ main ]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-android:
+  verify:
+    name: Verify Rust & Android Build
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout repository
@@ -25,6 +32,7 @@ jobs:
       - name: Set up Rust toolchain & Android targets
         uses: dtolnay/rust-toolchain@stable
         with:
+          components: rustfmt, clippy
           targets: aarch64-linux-android,armv7-linux-androideabi
 
       - name: Install cargo-ndk
@@ -32,7 +40,15 @@ jobs:
         with:
           tool: cargo-ndk
 
-      - name: Run Rust core unit tests
+      - name: Check Rust formatting
+        working-directory: rust/vesper-core
+        run: cargo fmt -- --check
+
+      - name: Run Rust clippy
+        working-directory: rust/vesper-core
+        run: cargo clippy --all-targets
+
+      - name: Run Rust unit tests
         working-directory: rust/vesper-core
         run: cargo test
 
@@ -51,21 +67,142 @@ jobs:
         working-directory: rust/vesper-core
         run: |
           cargo ndk -t arm64-v8a -t armeabi-v7a -o ../../android/app/src/main/jniLibs build --release
-          ls -lh ../../android/app/src/main/jniLibs/arm64-v8a/libvesper_core.so
+          test -s ../../android/app/src/main/jniLibs/arm64-v8a/libvesper_core.so
+          test -s ../../android/app/src/main/jniLibs/armeabi-v7a/libvesper_core.so
+          ls -lh ../../android/app/src/main/jniLibs/*/libvesper_core.so
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10.2'
 
-      - name: Decode persistent release keystore
+      - name: Run Android unit tests
+        working-directory: android
+        run: gradle testDebugUnitTest --no-daemon
+
+      - name: Run Android lint
+        working-directory: android
+        run: gradle lintDebug --no-daemon
+
+      - name: Build Android Debug APK
+        working-directory: android
+        run: gradle assembleDebug --no-daemon
+
+      - name: Verify Debug APK packaging (ABIs, package ID, minSdk)
+        run: |
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          unzip -l "$APK" | grep -q "lib/arm64-v8a/libvesper_core.so"
+          unzip -l "$APK" | grep -q "lib/armeabi-v7a/libvesper_core.so"
+          AAPT2=$(ls -d "$ANDROID_HOME/build-tools/"*/aapt2 | sort -V | tail -n 1)
+          BADGING=$("$AAPT2" dump badging "$APK")
+          echo "$BADGING" | head -n 5
+          echo "$BADGING" | grep -q "name='com.vesperworship.app'"
+          echo "$BADGING" | grep -q "sdkVersion:'26'"
+
+      - name: Verify release build rejects missing signing config
+        working-directory: android
+        run: |
+          if gradle assembleRelease -PvesperVersionCode=42 -PvesperVersionName=2.2.42 --no-daemon; then
+            echo "ERROR: assembleRelease succeeded without signing secrets!"
+            exit 1
+          else
+            echo "Verified: assembleRelease fails fast when production signing secrets are absent."
+          fi
+
+      - name: Upload Debug APK artifact (non-release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: vesper-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 7
+
+  release:
+    name: Build Signed Production Release
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate release tag & compute deterministic monotonic versionCode
+        id: ver
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if ! echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "Invalid release tag: $TAG (expected vX.Y.Z)"
+            exit 1
+          fi
+          VERSION_NAME="${TAG#v}"
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION_NAME"
+          VERSION_CODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "Releasing Vesper $TAG (versionName=$VERSION_NAME, versionCode=$VERSION_CODE)"
+
+      - name: Verify production signing secrets are configured
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "ERROR: One or more required production signing secrets are missing."
+            exit 1
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Rust toolchain & Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Ensure Android NDK is available
+        run: |
+          if [ -z "$ANDROID_NDK_HOME" ] || [ ! -d "$ANDROID_NDK_HOME" ]; then
+            NDK_DIR=$(ls -d "$ANDROID_HOME/ndk/"* 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -z "$NDK_DIR" ]; then
+              yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;26.3.11579264"
+              NDK_DIR="$ANDROID_HOME/ndk/26.3.11579264"
+            fi
+            echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build Rust native libraries (arm64-v8a & armeabi-v7a)
+        working-directory: rust/vesper-core
+        run: |
+          cargo ndk -t arm64-v8a -t armeabi-v7a -o ../../android/app/src/main/jniLibs build --release
+          test -s ../../android/app/src/main/jniLibs/arm64-v8a/libvesper_core.so
+          test -s ../../android/app/src/main/jniLibs/armeabi-v7a/libvesper_core.so
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Decode persistent production keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/vesper-release.p12"
-            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/vesper-release.p12" >> "$GITHUB_ENV"
-          fi
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/vesper-release.p12"
+          chmod 600 "$RUNNER_TEMP/vesper-release.p12"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/vesper-release.p12" >> "$GITHUB_ENV"
 
       - name: Build signed Release APK
         working-directory: android
@@ -74,31 +211,57 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          VERSION_CODE="${{ github.run_number }}"
-          VERSION_NAME="2.2.${{ github.run_number }}"
-          gradle assembleRelease -PvesperVersionCode="$VERSION_CODE" -PvesperVersionName="$VERSION_NAME" --no-daemon
+          gradle assembleRelease \
+            -PvesperVersionCode="${{ steps.ver.outputs.version_code }}" \
+            -PvesperVersionName="${{ steps.ver.outputs.version_name }}" \
+            --no-daemon
 
-      - name: Prepare release artifacts & SHA-256
+      - name: Verify APK signature, signing identity, ABIs & metadata
         run: |
-          VERSION_NAME="2.2.${{ github.run_number }}"
+          APK="android/app/build/outputs/apk/release/app-release.apk"
+          test -s "$APK"
+          APKSIGNER=$(ls -d "$ANDROID_HOME/build-tools/"*/apksigner | sort -V | tail -n 1)
+          AAPT2=$(ls -d "$ANDROID_HOME/build-tools/"*/aapt2 | sort -V | tail -n 1)
+          SIG_OUT=$("$APKSIGNER" verify --verbose --print-certs "$APK")
+          echo "$SIG_OUT"
+          # Ensure production certificate identity matches existing published v2.2.42 releases
+          EXPECTED_SHA256="c2edfb50bf1501bf3ea7bf1560cd23d8c356edcbc13e4f8fefd4f94fb8230429"
+          echo "$SIG_OUT" | tr -d ':' | tr '[:upper:]' '[:lower:]' | grep -q "$EXPECTED_SHA256"
+          unzip -l "$APK" | grep -q "lib/arm64-v8a/libvesper_core.so"
+          unzip -l "$APK" | grep -q "lib/armeabi-v7a/libvesper_core.so"
+          BADGING=$("$AAPT2" dump badging "$APK")
+          echo "$BADGING" | head -n 5
+          echo "$BADGING" | grep -q "name='com.vesperworship.app'"
+          echo "$BADGING" | grep -q "versionName='${{ steps.ver.outputs.version_name }}'"
+          echo "$BADGING" | grep -q "sdkVersion:'26'"
+
+      - name: Prepare release artifacts & SHA-256 checksums
+        run: |
+          VERSION_NAME="${{ steps.ver.outputs.version_name }}"
           mkdir -p release-out
           cp android/app/build/outputs/apk/release/app-release.apk "release-out/Vesper-v${VERSION_NAME}.apk"
           cp android/app/build/outputs/apk/release/app-release.apk "release-out/Vesper-latest.apk"
-          (cd release-out && sha256sum *.apk > SHA256SUMS.txt)
+          (cd release-out && sha256sum "Vesper-v${VERSION_NAME}.apk" "Vesper-latest.apk" > SHA256SUMS.txt)
           cat release-out/SHA256SUMS.txt
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.2.${{ github.run_number }}
-          name: Vesper v2.2.${{ github.run_number }}
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: Vesper ${{ steps.ver.outputs.tag }}
           body: |
-            ## Vesper v2.2.${{ github.run_number }}
-            - **Production Obsidian Design System:** Dual-mode Home launcher (ChoirSync + Worship Present) + 6 utility tiles (About, Settings, Help, Announcements, Share App, Updates).
-            - **ChoirSync Studio:** Multi-part vocal rehearsal (`Full Mix`, `Soprano`, `Alto`, `Tenor`, `Bass`, `Accompaniment`, `Click Track`), local audio import & direct audio URL download, YouTube reference links, Rust UDP (`18764`) LAN host discovery with Wi-Fi/hotspot filtering, and output latency calibration.
-            - **Worship Present:** Fixed 16:9 Live Stage preview canvas with `Black · Logo · Live` controls, 5 sanctuary themes, quick-reference Bible parser (`John 3:16-18`, `Rom 8:28`, `1 John 4:8`), Services, Songs, HDMI `Presentation`, and LAN Receiver.
-            - **In-App Updater + Persistent Signing:** Updates cleanly in-place over v1.0.1.
+            ## Vesper ${{ steps.ver.outputs.tag }}
+
+            ### Integrity & Verification
+            - **Package ID:** `com.vesperworship.app`
+            - **Supported ABIs:** `arm64-v8a`, `armeabi-v7a`
+            - **Signing Certificate SHA-256:** `C2:ED:FB:50:BF:15:01:BF:3E:A7:BF:15:60:CD:23:D8:C3:56:ED:CB:C1:3E:4F:8F:EF:D4:F9:4F:B8:23:04:29`
+            - Verify checksums against `SHA256SUMS.txt` before manual installation. Vesper's built-in updater verifies SHA-256 automatically before launching Android's installer.
           files: |
-            release-out/Vesper-v2.2.${{ github.run_number }}.apk
+            release-out/Vesper-v${{ steps.ver.outputs.version_name }}.apk
             release-out/Vesper-latest.apk
             release-out/SHA256SUMS.txt
+
+      - name: Clean up decoded keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/vesper-release.p12"

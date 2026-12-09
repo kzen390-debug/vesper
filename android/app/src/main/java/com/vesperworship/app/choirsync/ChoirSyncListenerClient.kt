@@ -20,6 +20,17 @@ import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
 
+class PendingApprovalException(message: String = "Waiting for host approval") : Exception(message)
+class UnauthorizedSessionException(message: String = "Session authorization expired or revoked") : Exception(message)
+
+data class JoinHostResult(
+    val memberId: String,
+    val assignedRole: String,
+    val approval: String,
+    val token: String,
+    val tokenExpiresMs: Long
+)
+
 data class RemoteTrackMeta(
     val id: String,
     val role: String,
@@ -60,11 +71,36 @@ data class ClockSyncResult(
 object ChoirSyncListenerClient {
 
     /**
-     * 7-sample NTP minimum-RTT clock sync (first sample warms up TCP/Wi-Fi radio).
+     * Restricts cleartext LAN HTTP communication strictly to RFC1918 private networks
+     * and loopback addresses so pairing codes and session tokens never leave the LAN.
+     */
+    fun isPrivateLanHost(host: String): Boolean {
+        val h = host.trim()
+        if (h == "localhost") return true
+        val parts = h.split(".")
+        if (parts.size != 4) return false
+        val octets = parts.map { it.toIntOrNull() ?: return false }
+        if (octets.any { it !in 0..255 }) return false
+        val (a, b, _, _) = octets
+        return a == 10 ||
+            a == 127 ||
+            (a == 192 && b == 168) ||
+            (a == 172 && b in 16..31)
+    }
+
+    private fun requireLanHost(hostIp: String) {
+        if (!isPrivateLanHost(hostIp)) {
+            throw SecurityException("Refused ChoirSync connection to non-LAN address: $hostIp")
+        }
+    }
+
+    /**
+     * Multi-sample NTP minimum-RTT clock sync.
      * Stores both wall offset and monotonic elapsedRealtime anchor.
      */
     suspend fun measureClockOffset(hostIp: String, port: Int): Result<ClockSyncResult> = withContext(Dispatchers.IO) {
         runCatching {
+            requireLanHost(hostIp)
             var bestRtt = Long.MAX_VALUE
             var bestOffset = 0L
             var bestHostEpoch = System.currentTimeMillis()
@@ -114,14 +150,13 @@ object ChoirSyncListenerClient {
     }
 
     /**
-     * Fast parallel LAN & Hotspot HTTP host scanner.
-     * Works even on Android hotspots or church routers that block UDP broadcasts.
+     * Fast parallel LAN & Hotspot HTTP host scanner using the unauthenticated minimal
+     * `/api/discover` endpoint (no session data, lyrics, or members exposed).
      */
     suspend fun scanLanSubnetForHosts(port: Int = 18765): List<DiscoveredHostUi> = withContext(Dispatchers.IO) {
         val localIps = collectPrivateIpv4Addresses()
         val candidateIps = linkedSetOf<String>()
 
-        // Always prioritize hotspot gateway IPs first (instant hit on Android / iOS hotspots)
         for (localIp in localIps) {
             val parts = localIp.split(".")
             if (parts.size == 4) {
@@ -131,12 +166,10 @@ object ChoirSyncListenerClient {
                 candidateIps.add("$prefix.254")
             }
         }
-        // Common Android hotspot gateways
         candidateIps.add("192.168.43.1")
         candidateIps.add("192.168.137.1")
         candidateIps.add("172.20.10.1")
 
-        // Add full /24 subnet for the primary Wi-Fi / hotspot interface
         val primaryIp = localIps.firstOrNull()
         if (primaryIp != null) {
             val parts = primaryIp.split(".")
@@ -150,7 +183,6 @@ object ChoirSyncListenerClient {
         }
 
         val found = mutableListOf<DiscoveredHostUi>()
-        // Phase 1: Instant check of priority gateways (first 8 IPs)
         val allCandidates = candidateIps.toList()
         val priorityHits = coroutineScope {
             allCandidates.take(8).map { ip -> async(Dispatchers.IO) { probeHost(ip, port, 240) } }.awaitAll().filterNotNull()
@@ -165,21 +197,19 @@ object ChoirSyncListenerClient {
                 }.awaitAll().filterNotNull()
             }
             found.addAll(hits)
-            // If we already found a host on the prioritized gateway batch, return immediately
-            if (found.isNotEmpty() && batch.size <= 48 && candidateIps.indexOf(batch.first()) == 0) {
-                break
-            }
+            if (found.isNotEmpty()) break
         }
         found.distinctBy { it.hostIp }
     }
 
     private fun probeHost(ip: String, port: Int, timeoutMs: Int = 260): DiscoveredHostUi? {
+        if (!isPrivateLanHost(ip)) return null
         return runCatching {
-            val body = httpGet("http://$ip:$port/api/session.json", connectMs = timeoutMs, readMs = timeoutMs + 140)
+            val body = httpGet("http://$ip:$port/api/discover", connectMs = timeoutMs, readMs = timeoutMs + 140)
             val j = JSONObject(body)
             val name = j.optString("host_name", "").ifBlank { "Vesper Choir Host" }
-            val song = j.optString("active_song_title", "").ifBlank { "ChoirSync Session" }
-            DiscoveredHostUi(name = name, hostIp = ip, port = port, activeSong = song)
+            val label = if (j.optBoolean("pairing_required", true)) "Pairing Required" else "ChoirSync Session"
+            DiscoveredHostUi(name = name, hostIp = ip, port = port, activeSong = label)
         }.getOrNull()
     }
 
@@ -194,7 +224,7 @@ object ChoirSyncListenerClient {
                 for (addr in ni.inetAddresses.toList()) {
                     if (addr is Inet4Address && !addr.isLoopbackAddress) {
                         val ip = addr.hostAddress ?: continue
-                        if (ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172.")) {
+                        if (isPrivateLanHost(ip)) {
                             if (name.startsWith("wlan") || name.startsWith("ap") || name.startsWith("swlan")) {
                                 result.add(0, ip)
                             } else {
@@ -208,111 +238,175 @@ object ChoirSyncListenerClient {
         return result.distinct()
     }
 
-    suspend fun joinHost(hostIp: String, port: Int, memberId: String, name: String, preferredRole: String): Result<String> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val qId = URLEncoder.encode(memberId, "UTF-8")
-                val qName = URLEncoder.encode(name.ifBlank { "Singer" }, "UTF-8")
-                val qRole = URLEncoder.encode(preferredRole, "UTF-8")
-                val body = httpGet("http://$hostIp:$port/api/join?id=$qId&name=$qName&role=$qRole", connectMs = 2_500, readMs = 3_000)
-                JSONObject(body).optString("assigned_role", preferredRole)
-            }
-        }
-
-    suspend fun reportStatus(hostIp: String, port: Int, memberId: String, state: String) = withContext(Dispatchers.IO) {
+    suspend fun joinHost(
+        hostIp: String,
+        port: Int,
+        memberId: String,
+        name: String,
+        preferredRole: String,
+        pairingCode: String = "",
+        existingToken: String = ""
+    ): Result<JoinHostResult> = withContext(Dispatchers.IO) {
         runCatching {
+            requireLanHost(hostIp)
             val qId = URLEncoder.encode(memberId, "UTF-8")
-            val qSt = URLEncoder.encode(state, "UTF-8")
-            httpGet("http://$hostIp:$port/api/member_status?id=$qId&state=$qSt", connectMs = 3_000, readMs = 3_000)
+            val qName = URLEncoder.encode(name.ifBlank { "Singer" }, "UTF-8")
+            val qRole = URLEncoder.encode(preferredRole, "UTF-8")
+            val qCode = URLEncoder.encode(pairingCode.trim(), "UTF-8")
+            val body = httpGet(
+                url = "http://$hostIp:$port/api/join?id=$qId&name=$qName&role=$qRole&code=$qCode",
+                connectMs = 2_500,
+                readMs = 3_000,
+                authToken = existingToken.ifBlank { null }
+            )
+            val j = JSONObject(body)
+            JoinHostResult(
+                memberId = j.optString("member_id", memberId),
+                assignedRole = j.optString("assigned_role", preferredRole),
+                approval = j.optString("approval", "Pending"),
+                token = j.optString("token", ""),
+                tokenExpiresMs = j.optLong("token_expires_ms", 0L)
+            )
         }
     }
 
-    suspend fun pollSession(hostIp: String, port: Int, memberId: String, fallbackRole: String): Result<RemoteSessionSnapshot> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val body = httpGet("http://$hostIp:$port/api/session.json", connectMs = 3_500, readMs = 4_000)
-                val j = JSONObject(body)
-                val members = j.optJSONArray("members") ?: JSONArray()
-                var assigned = fallbackRole
-                for (i in 0 until members.length()) {
-                    val m = members.getJSONObject(i)
-                    if (m.optString("id") == memberId) {
-                        assigned = m.optString("assigned_role", fallbackRole)
-                        break
-                    }
+    suspend fun reportStatus(
+        hostIp: String,
+        port: Int,
+        memberId: String,
+        state: String,
+        authToken: String = ""
+    ) = withContext(Dispatchers.IO) {
+        runCatching {
+            requireLanHost(hostIp)
+            val qId = URLEncoder.encode(memberId, "UTF-8")
+            val qSt = URLEncoder.encode(state, "UTF-8")
+            httpGet(
+                url = "http://$hostIp:$port/api/member_status?id=$qId&state=$qSt",
+                connectMs = 3_000,
+                readMs = 3_000,
+                authToken = authToken.ifBlank { null }
+            )
+        }
+    }
+
+    suspend fun pollSession(
+        hostIp: String,
+        port: Int,
+        memberId: String,
+        fallbackRole: String,
+        authToken: String = ""
+    ): Result<RemoteSessionSnapshot> = withContext(Dispatchers.IO) {
+        runCatching {
+            requireLanHost(hostIp)
+            val body = httpGet(
+                url = "http://$hostIp:$port/api/session.json",
+                connectMs = 3_500,
+                readMs = 4_000,
+                authToken = authToken.ifBlank { null }
+            )
+            val j = JSONObject(body)
+            var assigned = j.optString("assigned_role", "").ifBlank { fallbackRole }
+            val members = j.optJSONArray("members") ?: JSONArray()
+            for (i in 0 until members.length()) {
+                val m = members.getJSONObject(i)
+                if (m.optString("id") == memberId) {
+                    assigned = m.optString("assigned_role", assigned)
+                    break
                 }
-                val tArr = j.optJSONArray("active_tracks") ?: JSONArray()
-                val tracks = (0 until tArr.length()).map { i ->
-                    val t = tArr.getJSONObject(i)
-                    RemoteTrackMeta(
-                        id = t.optString("id"),
-                        role = t.optString("role"),
-                        label = t.optString("label"),
-                        sha256 = t.optString("sha256"),
-                        durationMs = t.optLong("duration_ms", 0L),
-                        sourceLabel = t.optString("source_label", "Host Track")
-                    )
-                }
-                RemoteSessionSnapshot(
-                    hostName = j.optString("host_name", "Vesper Host"),
-                    manifestRev = j.optLong("manifest_rev", 1L),
-                    freshTrackDistributed = j.optBoolean("fresh_track_distributed", false),
-                    activeSongId = j.optString("active_song_id", ""),
-                    activeSongTitle = j.optString("active_song_title", "No Song"),
-                    activeSongLyrics = j.optString("active_song_lyrics", ""),
-                    isPlaying = j.optBoolean("is_playing", false),
-                    startAtHostMs = j.optLong("start_at_host_ms", 0L),
-                    positionMs = j.optLong("start_position_ms", j.optLong("position_ms", 0L)),
-                    startPositionMs = j.optLong("start_position_ms", j.optLong("position_ms", 0L)),
-                    assignedRole = assigned,
-                    activeTracks = tracks
+            }
+            val tArr = j.optJSONArray("active_tracks") ?: JSONArray()
+            val tracks = (0 until tArr.length()).map { i ->
+                val t = tArr.getJSONObject(i)
+                RemoteTrackMeta(
+                    id = t.optString("id"),
+                    role = t.optString("role"),
+                    label = t.optString("label"),
+                    sha256 = t.optString("sha256"),
+                    durationMs = t.optLong("duration_ms", 0L),
+                    sourceLabel = t.optString("source_label", "Host Track")
                 )
             }
+            RemoteSessionSnapshot(
+                hostName = j.optString("host_name", "Vesper Host"),
+                manifestRev = j.optLong("manifest_rev", 1L),
+                freshTrackDistributed = j.optBoolean("fresh_track_distributed", false),
+                activeSongId = j.optString("active_song_id", ""),
+                activeSongTitle = j.optString("active_song_title", "No Song"),
+                activeSongLyrics = j.optString("active_song_lyrics", ""),
+                isPlaying = j.optBoolean("is_playing", false),
+                startAtHostMs = j.optLong("start_at_host_ms", 0L),
+                positionMs = j.optLong("start_position_ms", j.optLong("position_ms", 0L)),
+                startPositionMs = j.optLong("start_position_ms", j.optLong("position_ms", 0L)),
+                assignedRole = assigned,
+                activeTracks = tracks
+            )
         }
+    }
 
-    /** Content-addressed cache lookup + SHA-256 verification after LAN download. */
-    suspend fun ensureTrackCachedVerified(context: Context, hostIp: String, port: Int, track: RemoteTrackMeta): Result<String> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val tracksDir = File(context.filesDir, "tracks").apply { mkdirs() }
-                val cacheKey = if (track.sha256.isNotBlank()) track.sha256 else track.id
-                val finalFile = File(tracksDir, "${cacheKey.replace(Regex("[^A-Za-z0-9._-]"), "_")}.audio")
-                if (finalFile.exists() && finalFile.length() > 16) {
-                    if (track.sha256.isBlank() || sha256Hex(finalFile) == track.sha256) {
-                        return@runCatching finalFile.absolutePath
-                    }
-                    finalFile.delete()
+    /** Content-addressed cache lookup + SHA-256 verification after authenticated LAN download. */
+    suspend fun ensureTrackCachedVerified(
+        context: Context,
+        hostIp: String,
+        port: Int,
+        track: RemoteTrackMeta,
+        authToken: String = ""
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            requireLanHost(hostIp)
+            val tracksDir = File(context.filesDir, "tracks").apply { mkdirs() }
+            val cacheKey = if (track.sha256.isNotBlank()) track.sha256 else track.id
+            val finalFile = File(tracksDir, "${cacheKey.replace(Regex("[^A-Za-z0-9._-]"), "_")}.audio")
+            if (finalFile.exists() && finalFile.length() > 16) {
+                if (track.sha256.isBlank() || sha256Hex(finalFile) == track.sha256) {
+                    return@runCatching finalFile.absolutePath
                 }
+                finalFile.delete()
+            }
 
-                val partFile = File(tracksDir, "${cacheKey}.part")
-                val conn = (URL("http://$hostIp:$port/api/track/${track.id}").openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 8_000
-                    readTimeout = 25_000
-                    setRequestProperty("User-Agent", "Vesper-Singer/2.2")
+            val partFile = File(tracksDir, "${cacheKey}.part")
+            val conn = (URL("http://$hostIp:$port/api/track/${track.id}").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 8_000
+                readTimeout = 25_000
+                setRequestProperty("User-Agent", "Vesper-Singer/2.2")
+                if (authToken.isNotBlank()) {
+                    setRequestProperty("Authorization", "Bearer $authToken")
                 }
-                if (conn.responseCode !in 200..299) {
-                    conn.disconnect()
-                    error("HTTP ${conn.responseCode}")
-                }
+            }
+            val code = conn.responseCode
+            if (code == 401 || code == 403) {
+                conn.disconnect()
+                throw UnauthorizedSessionException("Track download unauthorized (HTTP $code)")
+            }
+            if (code !in 200..299) {
+                conn.disconnect()
+                error("HTTP $code")
+            }
+            try {
                 conn.inputStream.use { input ->
                     FileOutputStream(partFile).use { output -> input.copyTo(output) }
                 }
+            } catch (t: Throwable) {
+                partFile.delete()
+                throw t
+            } finally {
                 conn.disconnect()
-
-                if (track.sha256.isNotBlank()) {
-                    val actual = sha256Hex(partFile)
-                    if (!actual.equals(track.sha256, ignoreCase = true)) {
-                        partFile.delete()
-                        error("SHA-256 mismatch on downloaded track")
-                    }
-                }
-                if (!partFile.renameTo(finalFile)) {
-                    partFile.copyTo(finalFile, overwrite = true)
-                    partFile.delete()
-                }
-                finalFile.absolutePath
             }
+
+            if (track.sha256.isNotBlank()) {
+                val actual = sha256Hex(partFile)
+                if (!actual.equals(track.sha256, ignoreCase = true)) {
+                    partFile.delete()
+                    error("SHA-256 mismatch on downloaded track")
+                }
+            }
+            if (!partFile.renameTo(finalFile)) {
+                partFile.copyTo(finalFile, overwrite = true)
+                partFile.delete()
+            }
+            finalFile.absolutePath
         }
+    }
 
     private fun sha256Hex(file: File): String {
         val md = MessageDigest.getInstance("SHA-256")
@@ -327,15 +421,34 @@ object ChoirSyncListenerClient {
         return md.digest().joinToString("") { "%02x".format(it) }
     }
 
-    private fun httpGet(url: String, connectMs: Int = 5_000, readMs: Int = 6_000): String {
+    private fun httpGet(
+        url: String,
+        connectMs: Int = 5_000,
+        readMs: Int = 6_000,
+        authToken: String? = null
+    ): String {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = connectMs
             readTimeout = readMs
+            if (!authToken.isNullOrBlank()) {
+                setRequestProperty("Authorization", "Bearer $authToken")
+            }
         }
-        if (conn.responseCode !in 200..299) {
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            val errBody = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty()
             conn.disconnect()
-            error("HTTP ${conn.responseCode}")
+            val errJson = runCatching { JSONObject(errBody) }.getOrNull()
+            val status = errJson?.optString("status", "").orEmpty()
+            val errMsg = errJson?.optString("error", "").orEmpty()
+            if (code == 403 && status.equals("Pending", ignoreCase = true)) {
+                throw PendingApprovalException(errMsg.ifBlank { "Waiting for host approval" })
+            }
+            if (code == 401 || code == 403) {
+                throw UnauthorizedSessionException(errMsg.ifBlank { "HTTP $code" })
+            }
+            error(errMsg.ifBlank { "HTTP $code" })
         }
         val text = conn.inputStream.bufferedReader().use { it.readText() }
         conn.disconnect()

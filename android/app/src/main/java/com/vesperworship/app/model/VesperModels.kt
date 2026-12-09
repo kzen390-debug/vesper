@@ -44,7 +44,8 @@ data class ChoirMemberUi(
     val id: String,
     val name: String,
     val assignedRole: String,
-    val readiness: String = "Assigned"
+    val readiness: String = "Assigned",
+    val approval: String = "Approved"
 )
 
 data class ChoirSessionUi(
@@ -59,6 +60,8 @@ data class ChoirSessionUi(
     val startAtHostMs: Long = 0L,
     val startPositionMs: Long = 0L,
     val calibrationOffsetMs: Int = 0,
+    val pairingCode: String = "",
+    val pairingCodeExpiresMs: Long = 0L,
     val members: List<ChoirMemberUi> = emptyList(),
     val discoveredHosts: List<DiscoveredHostUi> = emptyList()
 )
@@ -85,7 +88,8 @@ data class VesperUiState(
     val canUndoHymn: Boolean = false,
     val stateSha256: String = "",
     val lanRunning: Boolean = false,
-    val lanPort: Int = 18770
+    val lanPort: Int = 18770,
+    val lanToken: String = ""
 )
 
 fun parseSlide(obj: JSONObject?): SlideUi? {
@@ -116,7 +120,8 @@ fun parseState(raw: String): VesperUiState {
             id = m.optString("id"),
             name = m.optString("name"),
             assignedRole = m.optString("assigned_role", "Full Mix"),
-            readiness = m.optString("readiness", "Assigned")
+            readiness = m.optString("readiness", "Assigned"),
+            approval = m.optString("approval", "Approved")
         )
     }
 
@@ -173,13 +178,16 @@ fun parseState(raw: String): VesperUiState {
             startAtHostMs = csSess?.optLong("start_at_host_ms", 0L) ?: 0L,
             startPositionMs = csSess?.optLong("start_position_ms", 0L) ?: 0L,
             calibrationOffsetMs = csSess?.optInt("calibration_offset_ms", 0) ?: 0,
+            pairingCode = csSess?.optString("pairing_code", "") ?: "",
+            pairingCodeExpiresMs = csSess?.optLong("pairing_code_expires_ms", 0L) ?: 0L,
             members = members,
             discoveredHosts = hosts
         ),
         canUndoHymn = root.optBoolean("can_undo_hymn", false),
         stateSha256 = root.optString("state_sha256", ""),
         lanRunning = root.optBoolean("lan_running", false),
-        lanPort = root.optInt("lan_port", 18770)
+        lanPort = root.optInt("lan_port", 18770),
+        lanToken = root.optString("lan_token", "")
     )
 }
 

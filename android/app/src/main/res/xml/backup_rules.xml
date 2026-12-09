@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Preserve user-created songs, service plans, sermon notes, and presentation settings. -->
+    <include domain="file" path="vesper_state.json" />
+    <include domain="file" path="vesper_state.json.sha256" />
+    <!-- Exclude temporary update APKs, partial downloads, and large local audio track caches from cloud backup. -->
+    <exclude domain="file" path="tracks/" />
+    <exclude domain="file" path="updates/" />
+</full-backup-content>

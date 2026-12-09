@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+        Android Network Security Config does not support CIDR IPv4 wildcards (192.168.0.0/16, 10.0.0.0/8).
+        Base cleartext remains permitted solely for local offline LAN/hotspot HTTP (ports 18765, 18770, 18780),
+        enforced at the application layer in ChoirSyncListenerClient.isPrivateLanHost().
+        All external internet services used by Vesper strictly require HTTPS.
+    -->
+    <base-config cleartextTrafficPermitted="true" />
+
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">github.com</domain>
+        <domain includeSubdomains="true">githubusercontent.com</domain>
+        <domain includeSubdomains="true">lrclib.net</domain>
+        <domain includeSubdomains="true">youtube.com</domain>
+        <domain includeSubdomains="true">youtu.be</domain>
+        <domain includeSubdomains="true">googlevideo.com</domain>
+    </domain-config>
+</network-security-config>
