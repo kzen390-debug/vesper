@@ -2644,7 +2644,7 @@ fun ChoirSyncScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        if (song.id == activeSong?.id || song.tracks.any { it.id == previewingTrackId }) {
+                        if (song.id == state.choirSession.activeSongId || song.tracks.any { it.id == previewingTrackId }) {
                             hostSyncJob?.cancel()
                             VesperAudioManager.stop()
                             hostSyncPlaying = false

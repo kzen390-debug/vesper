@@ -2080,7 +2080,6 @@ private fun SongsOperatorTab(state: VesperUiState, onApply: (String) -> Unit, is
     }
 }
 
-@Composable
 private data class SermonSlideDraft(
     val id: Long,
     val outline: String,
@@ -2095,14 +2094,13 @@ private fun parseSermonBodyToSlides(body: String): List<SermonSlideDraft> {
     val blocks = if (clean.contains("\n===SLIDE===\n")) {
         clean.split("\n===SLIDE===\n")
     } else {
-        clean.split(Regex("\n\s*\n"))
+        clean.split(Regex("\n\\s*\n"))
     }
     val parsed = blocks.mapIndexedNotNull { idx, raw ->
         val block = raw.trim()
         if (block.isEmpty()) null
         else if (block.startsWith("## ")) {
-            val nl = block.indexOf('
-')
+            val nl = block.indexOf('\n')
             if (nl >= 0) {
                 SermonSlideDraft(
                     id = idx.toLong() + 1L,
@@ -2147,6 +2145,7 @@ private fun flattenSermonSlidesForService(slides: List<SermonSlideDraft>): Strin
         }
 }
 
+@Composable
 private fun ServiceOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
     var subTab by remember { mutableIntStateOf(0) } // 0 = Service Plan, 1 = Sermon Notes
     var sermonTitle by remember(state.noteTitle) { mutableStateOf(state.noteTitle) }
@@ -2910,7 +2909,7 @@ private fun ChoirSyncLibraryTab(state: VesperUiState, onApply: (String) -> Unit)
             onDismissRequest = { songPendingDelete = null },
             containerColor = SlateCard,
             title = { Text("Remove Choir Song?", color = TextPrimary, fontWeight = FontWeight.SemiBold) },
-            text = { Text("Remove "${song.title}" and its attached vocal tracks from ChoirSync?", color = TextSecondary, fontSize = 13.5.sp) },
+            text = { Text("Remove \"${song.title}\" and its attached vocal tracks from ChoirSync?", color = TextSecondary, fontSize = 13.5.sp) },
             confirmButton = {
                 Button(
                     onClick = {
