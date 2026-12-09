@@ -388,8 +388,8 @@ fun VesperCompactScrubber(
     val clamped = fraction.coerceIn(0f, 1f)
     var dragging by remember { mutableStateOf(false) }
     val thumbRadius by animateDpAsState(
-        targetValue = if (dragging) 7.5.dp else 5.5.dp,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        targetValue = if (dragging) 11.dp else 6.5.dp,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "thumbR"
     )
     val trackHeight by animateDpAsState(
@@ -702,6 +702,121 @@ fun VesperFullscreenLyricsOverlay(
                     }
                 }
             }
+        }
+    }
+}
+
+
+/**
+ * Custom circular-thumb slider that smoothly enlarges into a prominent circle when pressed or dragged,
+ * replacing Material 3's default vertical-line thumb across Vesper controls.
+ */
+@Composable
+fun VesperCircleSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    accent: Color = ChoirCobalt,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    val span = (valueRange.endInclusive - valueRange.start).takeIf { it > 0f } ?: 1f
+    val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+    var pressed by remember { mutableStateOf(false) }
+
+    val thumbRadius by animateDpAsState(
+        targetValue = if (pressed) 11.5.dp else 7.dp,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "circleSliderThumb"
+    )
+    val haloRadius by animateDpAsState(
+        targetValue = if (pressed) 17.dp else 0.dp,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "circleSliderHalo"
+    )
+    val trackHeight by animateDpAsState(
+        targetValue = if (pressed) 5.5.dp else 4.dp,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "circleSliderTrack"
+    )
+
+    fun dispatch(frac: Float) {
+        val clamped = frac.coerceIn(0f, 1f)
+        onValueChange(valueRange.start + clamped * span)
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(34.dp)
+            .pointerInput(enabled, valueRange) {
+                if (!enabled) return@pointerInput
+                detectTapGestures(
+                    onPress = { offset ->
+                        pressed = true
+                        dispatch(offset.x / size.width.toFloat())
+                        tryAwaitRelease()
+                        pressed = false
+                    }
+                )
+            }
+            .pointerInput(enabled, valueRange) {
+                if (!enabled) return@pointerInput
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        pressed = true
+                        dispatch(offset.x / size.width.toFloat())
+                    },
+                    onDragEnd = { pressed = false },
+                    onDragCancel = { pressed = false },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        dispatch(change.position.x / size.width.toFloat())
+                    }
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val cy = size.height / 2f
+            val padX = 12.dp.toPx()
+            val trackW = (size.width - padX * 2f).coerceAtLeast(1f)
+            val th = trackHeight.toPx()
+            val tr = th / 2f
+            val activeW = (trackW * fraction).coerceIn(0f, trackW)
+            val thumbX = padX + activeW
+
+            drawRoundRect(
+                color = Color.White.copy(alpha = 0.14f),
+                topLeft = Offset(padX, cy - tr),
+                size = Size(trackW, th),
+                cornerRadius = CornerRadius(tr, tr)
+            )
+            if (activeW > 0f) {
+                drawRoundRect(
+                    brush = Brush.horizontalGradient(listOf(accent.copy(alpha = 0.8f), accent)),
+                    topLeft = Offset(padX, cy - tr),
+                    size = Size(activeW, th),
+                    cornerRadius = CornerRadius(tr, tr)
+                )
+            }
+            if (haloRadius.toPx() > 0.5f) {
+                drawCircle(
+                    color = accent.copy(alpha = 0.24f),
+                    radius = haloRadius.toPx(),
+                    center = Offset(thumbX, cy)
+                )
+            }
+            drawCircle(
+                color = Color.White,
+                radius = thumbRadius.toPx(),
+                center = Offset(thumbX, cy)
+            )
+            drawCircle(
+                color = accent,
+                radius = (thumbRadius.toPx() * 0.52f),
+                center = Offset(thumbX, cy)
+            )
         }
     }
 }

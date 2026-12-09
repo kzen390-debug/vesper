@@ -106,3 +106,20 @@
 ### New Features
 - **Boxless Fullscreen Lyrics (`VesperFullscreenLyricsOverlay`)**: Distraction-free fullscreen lyrics mode accessible from both ChoirSync Host Focus and Singer views.
 - **Animated Interactive Tutorials (`InteractiveTutorial.kt`)**: 6 step-by-step animated walkthroughs (Getting Started, Worship Present & Displays, Library & Collapsible Audio, ChoirSync Host & Controls, Joining as Singer & Pairing, Offline QR Sharing) with progress indicators, Previous/Next/Skip/Exit controls, reduced-motion support, and direct "Try It Now" workflow launchers under **Settings → Interactive Tutorials**.
+
+
+## v2.5.0 — Multi-Device ChoirSync Anti-Stutter, Gesture Dock, Circular Sliders & First-Install Tutorials
+
+- **Multi-Device ChoirSync Sync & Exit Fix:**
+  - Increased Rust ChoirSync TCP worker concurrency (`MAX_TCP_WORKERS`: 16 -> 48) with `TCP_NODELAY` enabled so large groups of simultaneous phones never contend for Host sockets.
+  - Added 3-sample median drift filtering, wider anti-stutter deadband (`<= 45ms` normal speed, `55..280ms` gentle `1.025x/0.975x` rate trim, `> 280ms` for 2 consecutive polls + 3.5s seek cooldown), staggered per-device polling (`650ms + jitter` playing / `420ms + jitter` idle), and scaled multi-device `leadTimeMs` (`1400ms` for 2+ singers, `2200ms` for fresh track).
+  - Fixed exit/disconnect orphan playback: Host exit and Broadcast Server toggle-off now broadcast `isPlaying = false` with a 550ms grace window before shutting down, and Singers automatically stop audio if Host disconnects (`consecutiveFailures >= 5`).
+- **ChoirSync UX Improvements:**
+  - Placed a 1-tap **Connect** button directly beside the 6-digit Host Pairing Code input (auto-scans if needed and connects immediately).
+  - Removed the Play icon from the **Start Sync** / **Start Anyway** button for a cleaner label.
+  - Replaced the collapsible controller chevron button with vertical swipe gestures (swipe up to expand, swipe down to collapse) and a top drag handle pill.
+- **Tactile Circular Sliders (`VesperCircleSlider`):**
+  - Replaced all Material 3 vertical-line sliders across Worship Present and ChoirSync with a custom circular thumb slider that smoothly enlarges with a soft halo when pressed or dragged.
+- **First-Install Interactive Tutorial & Inset Fix:**
+  - Fixed bottom button clipping (`All Topics` / `Next Step`) behind Android gesture navigation bars using proper system bar insets and scrollable step content.
+  - Added automatic first-install onboarding launch of the Interactive Tutorial (persisted via `SharedPreferences`).

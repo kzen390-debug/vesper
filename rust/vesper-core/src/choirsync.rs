@@ -16,7 +16,7 @@ pub const CHOIRSYNC_TCP_PORT: u16 = 18765;
 pub const PAIRING_CODE_TTL_MS: u64 = 15 * 60 * 1000;
 pub const MEMBER_TOKEN_TTL_MS: u64 = 8 * 60 * 60 * 1000;
 pub const STALE_MEMBER_TTL_MS: u64 = 35_000;
-const MAX_TCP_WORKERS: usize = 16;
+const MAX_TCP_WORKERS: usize = 48;
 
 static ENTROPY_COUNTER: AtomicU64 = AtomicU64::new(1);
 

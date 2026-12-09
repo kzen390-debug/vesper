@@ -2177,12 +2177,14 @@ private fun ThemesOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Column {
                         Text("Presentation Scale: ${state.scalePercent}%", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                        Slider(
+                        VesperCircleSlider(
                             value = state.scalePercent.toFloat(),
-                            onValueChange = { onApply(VesperNative.setScalePercent(it.toInt())) },
+                            onValueChange = { v ->
+                                val snapped = ((v / 10f).toInt() * 10).coerceIn(70, 160)
+                                if (snapped != state.scalePercent) onApply(VesperNative.setScalePercent(snapped))
+                            },
                             valueRange = 70f..160f,
-                            steps = 8,
-                            colors = SliderDefaults.colors(thumbColor = StageChampagne, activeTrackColor = StageChampagne, inactiveTrackColor = SlatePressed)
+                            accent = StageChampagne
                         )
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -2223,12 +2225,14 @@ private fun ThemesOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
                     }
                     Column {
                         Text("Line Spacing: ${state.lineSpacingPct}%", color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        Slider(
+                        VesperCircleSlider(
                             value = state.lineSpacingPct.toFloat(),
-                            onValueChange = { onApply(VesperNative.setPresentationStyle(state.fontFamily, state.fontWeight, state.textAlign, it.toInt())) },
+                            onValueChange = { v ->
+                                val snapped = ((v / 5f).toInt() * 5).coerceIn(105, 180)
+                                if (snapped != state.lineSpacingPct) onApply(VesperNative.setPresentationStyle(state.fontFamily, state.fontWeight, state.textAlign, snapped))
+                            },
                             valueRange = 105f..180f,
-                            steps = 14,
-                            colors = SliderDefaults.colors(thumbColor = StageChampagne, activeTrackColor = StageChampagne, inactiveTrackColor = SlatePressed)
+                            accent = StageChampagne
                         )
                     }
                 }

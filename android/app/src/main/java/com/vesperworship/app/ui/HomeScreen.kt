@@ -86,6 +86,17 @@ fun VesperHomeScreen(
     val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
     var activeModal by remember { mutableStateOf<String?>(null) }
+    var tutorialInitialTopic by remember { mutableStateOf<Int?>(null) }
+
+    // Auto-launch Interactive Tutorial once on fresh install
+    LaunchedEffect(Unit) {
+        val prefs = context.getSharedPreferences("vesper_prefs", android.content.Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("onboarding_tutorial_v1_shown", false)) {
+            prefs.edit().putBoolean("onboarding_tutorial_v1_shown", true).apply()
+            tutorialInitialTopic = 0
+            activeModal = "help"
+        }
+    }
 
     val latestSongTitle = state.choirSession.activeSongTitle
         .ifBlank { state.choirSongs.firstOrNull()?.title.orEmpty() }
@@ -392,6 +403,7 @@ fun VesperHomeScreen(
                         activeModal = "share"
                     }
                     SettingsActionRow(Icons.AutoMirrored.Filled.HelpOutline, "Interactive Tutorials") {
+                        tutorialInitialTopic = null
                         activeModal = "help"
                     }
                     SettingsActionRow(Icons.Default.MenuBook, "About Vesper & Bible Rights") {
@@ -418,7 +430,11 @@ fun VesperHomeScreen(
         ) { activeModal = null }
 
         "help" -> VesperInteractiveTutorialDialog(
-            onDismiss = { activeModal = null },
+            initialTopicIndex = tutorialInitialTopic,
+            onDismiss = {
+                tutorialInitialTopic = null
+                activeModal = null
+            },
             onActionTarget = { target ->
                 when (target) {
                     TutorialActionTarget.WORSHIP_PRESENT -> onOpenWorshipPresent(0)
@@ -487,16 +503,15 @@ fun VesperHomeScreen(
         "announcements" -> InfoDialog(
             title = "What's New in v${BuildConfig.VERSION_NAME}",
             body = "BUG FIXES\n" +
-                "• Fixed Offline QR Sharing generating invalid links when not on Wi-Fi/Hotspot, added Android hotspot interface detection, HTTP HEAD & Range resume support, and reliable socket restart.\n" +
-                "• Fixed ChoirSync host seek desynchronization (now onset-compensated), collapsed dock Play/Pause toggling, and stale audio completion callbacks during fast song switches.\n" +
-                "• Fixed expired ChoirSync pairing codes, multi-device TCP blocking during track transfers, and stale disconnected singer cleanup.\n\n" +
+                "• Fixed ChoirSync multi-device stuttering & drift across 3+ connected devices using jitter-filtered drift smoothing, staggered polling, TCP_NODELAY, and 48 concurrent worker threads.\n" +
+                "• Fixed ChoirSync Host exit leaving lagging singer devices playing alone — exiting now broadcasts an explicit stop to all devices cleanly before closing.\n" +
+                "• Fixed Interactive Tutorial bottom buttons clipping behind the Android navigation bar on tall/gesture screens.\n\n" +
                 "IMPROVEMENTS\n" +
-                "• Faster, more reliable multi-device ChoirSync discovery across Wi-Fi and Mobile Hotspot with clearer pairing code validation and error messages.\n" +
-                "• Added Previous & Next Song transport buttons on the ChoirSync Host dock.\n" +
-                "• Removed distracting boxed borders around lyrics in Focus Song and Singer views and unified Library → ChoirSync with the same collapsible audio parts UI.\n\n" +
+                "• Added a direct Connect button right beside the 6-digit Pairing Code in Join as Singer for instant pairing.\n" +
+                "• Replaced Material line slider thumbs with smooth circular thumbs that expand when pressed across ChoirSync and Worship Present.\n" +
+                "• Upgraded ChoirSync Host controller dock to gesture-driven swipe up/down expand & collapse with a clean drag handle, and removed the icon from Start Sync.\n\n" +
                 "NEW FEATURES\n" +
-                "• Animated Interactive Tutorials: Step-by-step guided walkthroughs for Worship Present, Library Audio, ChoirSync Host & Singer, and Offline QR Sharing with reduced-motion support (Settings → Interactive Tutorials).\n" +
-                "• Boxless Fullscreen Lyrics mode in both ChoirSync Host Focus and Singer views."
+                "• First-Launch Onboarding: Animated Interactive Tutorials now appear automatically on fresh installs and remain accessible anytime in Settings."
         ) { activeModal = null }
 
         "updates" -> AlertDialog(

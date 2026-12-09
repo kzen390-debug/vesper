@@ -16,6 +16,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -35,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -158,12 +160,12 @@ fun ChoirSyncScreen(
     }
 
     // AUTO-CALIBRATION HEARTBEAT ON HOST:
-    // Every 1.2s while Host is playing in sync, publish Host's REAL audible MediaPlayer.currentPositionMs()
-    // anchored to System.currentTimeMillis(). This eliminates Host AudioFlinger startup delay completely!
+    // Every 2.0s while Host is playing in sync, publish Host's REAL audible MediaPlayer.currentPositionMs()
+    // anchored to System.currentTimeMillis(). Calm cadence scales cleanly to many concurrent singers.
     LaunchedEffect(isHostScreen, hostSyncPlaying, hostPaused, isLocalPreview, state.choirSession.mode) {
         if (!isHostScreen || !hostSyncPlaying || hostPaused || isLocalPreview || state.choirSession.mode != "HOST") return@LaunchedEffect
         while (hostSyncPlaying && !hostPaused && !isLocalPreview && state.choirSession.mode == "HOST") {
-            delay(1200)
+            delay(2000)
             if (VesperAudioManager.isPlaying() && !isScrubbing) {
                 val actualPos = VesperAudioManager.currentPositionMs().toLong()
                 if (actualPos >= hostTrackOnsetMs) {
@@ -175,11 +177,11 @@ fun ChoirSyncScreen(
     }
 
     // Combined fast LAN Subnet + UDP scan helper for Singers
-    suspend fun runEnhancedWifiScan(silent: Boolean = false) {
-        if (isScanningWifi) return
+    suspend fun runEnhancedWifiScan(silent: Boolean = false): List<DiscoveredHostUi> {
+        if (isScanningWifi) return discoveredMerged
         isScanningWifi = true
         if (!silent) statusBanner = "Scanning Wi-Fi & Hotspot for ChoirSync Host..."
-        try {
+        return try {
             val httpHosts = ChoirSyncListenerClient.scanLanSubnetForHosts(18765)
             subnetHosts = httpHosts
             val udpJson = ChoirSyncListenerClient.withMulticastLock(context) {
@@ -187,7 +189,8 @@ fun ChoirSyncScreen(
             }
             onApplyJson(udpJson)
             val udpHosts = parseState(udpJson).choirSession.discoveredHosts
-            val totalFound = (udpHosts + httpHosts).distinctBy { it.hostIp }.size
+            val merged = (udpHosts + httpHosts).distinctBy { it.hostIp }
+            val totalFound = merged.size
             if (!silent || totalFound > 0) {
                 statusBanner = if (totalFound > 0) {
                     "Found $totalFound ChoirSync host(s) on your network — tap to join."
@@ -195,6 +198,7 @@ fun ChoirSyncScreen(
                     "No host auto-detected yet. Make sure Host Server is ON or enter Host IP below."
                 }
             }
+            merged
         } finally {
             isScanningWifi = false
         }
@@ -232,6 +236,10 @@ fun ChoirSyncScreen(
         val ip = connectedHostIp ?: return@LaunchedEffect
         var consecutiveFailures = 0
         var wasDisconnected = false
+        val driftHistory = ArrayDeque<Long>(3)
+        var highDriftStreak = 0
+        var lastHardSeekAtMs = 0L
+        val jitterBaseMs = (memberId.hashCode().toLong() and 0x7FFFFFFFL) % 140L
         while (connectedHostIp == ip) {
             ChoirSyncListenerClient.pollSession(ip, connectedHostPort, memberId, preferredRole, authToken)
                 .onSuccess { snap ->
@@ -364,23 +372,38 @@ fun ChoirSyncScreen(
                             }
                         }
                     } else if (snap.isPlaying && listenerPlaying && snap.startAtHostMs > 0L && VesperAudioManager.isPlaying()) {
-                        // Continuous AUTO-CALIBRATED phase-lock (onset-compensated across different vocal roles!)
+                        // Continuous AUTO-CALIBRATED phase-lock with 3-sample median filter to prevent multi-device stutter
                         val musicalExpectedMs = (snap.startPositionMs + (hostNowMs - snap.startAtHostMs) - calMs).coerceAtLeast(0L)
                         val expectedPosMs = singerTrackOnsetMs + musicalExpectedMs
                         val actualPosMs = VesperAudioManager.currentPositionMs().toLong()
-                        val driftMs = expectedPosMs - actualPosMs
+                        val rawDriftMs = expectedPosMs - actualPosMs
+                        if (driftHistory.size >= 3) driftHistory.removeFirst()
+                        driftHistory.addLast(rawDriftMs)
+                        val sortedDrift = driftHistory.sorted()
+                        val driftMs = sortedDrift[sortedDrift.size / 2]
                         lastDriftMs = driftMs
                         val dur = VesperAudioManager.durationMs().toLong()
+                        val nowMonoMs = SystemClock.elapsedRealtime()
                         if (dur > 0 && expectedPosMs < dur - 250L) {
                             when {
-                                abs(driftMs) > 130L -> {
-                                    VesperAudioManager.resetPlaybackSpeed()
-                                    VesperAudioManager.seekTo((expectedPosMs + 35L).toInt())
+                                abs(driftMs) > 280L -> {
+                                    highDriftStreak++
+                                    if (highDriftStreak >= 2 && (nowMonoMs - lastHardSeekAtMs) >= 3500L) {
+                                        VesperAudioManager.resetPlaybackSpeed()
+                                        VesperAudioManager.seekTo((expectedPosMs + 35L).toInt())
+                                        lastHardSeekAtMs = nowMonoMs
+                                        highDriftStreak = 0
+                                        driftHistory.clear()
+                                    } else {
+                                        VesperAudioManager.setPlaybackSpeed(if (driftMs > 0L) 1.035f else 0.965f)
+                                    }
                                 }
-                                abs(driftMs) > 28L -> {
-                                    VesperAudioManager.setPlaybackSpeed(if (driftMs > 0L) 1.045f else 0.955f)
+                                abs(driftMs) > 55L -> {
+                                    highDriftStreak = 0
+                                    VesperAudioManager.setPlaybackSpeed(if (driftMs > 0L) 1.025f else 0.975f)
                                 }
-                                abs(driftMs) <= 20L -> {
+                                abs(driftMs) <= 45L -> {
+                                    highDriftStreak = 0
                                     VesperAudioManager.resetPlaybackSpeed()
                                 }
                             }
@@ -390,6 +413,8 @@ fun ChoirSyncScreen(
                         listenerPlaying = false
                         lastScheduledStartMs = 0L
                         lastDriftMs = 0L
+                        driftHistory.clear()
+                        highDriftStreak = 0
                         listenerReadiness = if (cachedTrackPath != null) "Ready" else "Assigned"
                         ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, listenerReadiness, authToken)
                     }
@@ -409,6 +434,8 @@ fun ChoirSyncScreen(
                             remoteSession = null
                             VesperAudioManager.stop()
                             listenerPlaying = false
+                            driftHistory.clear()
+                            highDriftStreak = 0
                             statusBanner = "Session authorization expired or removed by Host."
                         }
                         else -> {
@@ -417,10 +444,20 @@ fun ChoirSyncScreen(
                                 reconnecting = true
                                 wasDisconnected = true
                             }
+                            if (consecutiveFailures >= 5 && listenerPlaying) {
+                                VesperAudioManager.stop()
+                                listenerPlaying = false
+                                lastScheduledStartMs = 0L
+                                lastDriftMs = 0L
+                                driftHistory.clear()
+                                highDriftStreak = 0
+                                statusBanner = "Host disconnected — playback stopped. Reconnecting..."
+                            }
                         }
                     }
                 }
-            delay(280)
+            val pollDelayMs = if (listenerPlaying) 650L + jitterBaseMs else 420L + (jitterBaseMs / 2L)
+            delay(pollDelayMs)
         }
     }
 
@@ -534,7 +571,11 @@ fun ChoirSyncScreen(
             val members = state.choirSession.members
             val readyCount = members.count { it.readiness == "Ready" || it.readiness == "Playing" }
             val allReady = members.isEmpty() || readyCount == members.size
-            val leadTimeMs = if (state.choirSession.freshTrackDistributed) 2200L else 1000L
+            val leadTimeMs = when {
+                state.choirSession.freshTrackDistributed -> 2200L
+                members.size >= 2 -> 1400L
+                else -> 1000L
+            }
 
             val displayedSongs = remember(state.choirSongs, songSearchQuery, focusedSongId) {
                 val base = if (songSearchQuery.isBlank() && focusedSongId != null) {
@@ -926,8 +967,40 @@ fun ChoirSyncScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
+                        .pointerInput(Unit) {
+                            var dragAccum = 0f
+                            detectVerticalDragGestures(
+                                onDragStart = { dragAccum = 0f },
+                                onVerticalDrag = { _, dragAmount ->
+                                    dragAccum += dragAmount
+                                    if (dragAccum < -28f) {
+                                        controllerExpanded = true
+                                        dragAccum = 0f
+                                    } else if (dragAccum > 28f) {
+                                        controllerExpanded = false
+                                        showMembersInDock = false
+                                        dragAccum = 0f
+                                    }
+                                }
+                            )
+                        }
                 ) {
-                    Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // Gesture drag handle pill (swipe up to expand, swipe down to collapse)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 2.dp, bottom = 2.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(40.dp)
+                                    .height(4.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isHosting) ChoirCobalt.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.28f))
+                            )
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1017,16 +1090,6 @@ fun ChoirSyncScreen(
                                             Icon(Icons.Default.Stop, contentDescription = "Stop", tint = LiveRed)
                                         }
                                     }
-                                }
-                                IconButton(
-                                    onClick = { controllerExpanded = !controllerExpanded },
-                                    modifier = Modifier.size(34.dp)
-                                ) {
-                                    Icon(
-                                        if (controllerExpanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
-                                        contentDescription = if (controllerExpanded) "Collapse Controls" else "Expand Controls",
-                                        tint = TextSecondary
-                                    )
                                 }
                             }
                         }
@@ -1132,11 +1195,24 @@ fun ChoirSyncScreen(
                                         Switch(
                                             checked = isHosting,
                                             onCheckedChange = { enable ->
-                                                if (enable && activeSong != null) {
-                                                    onApplyJson(VesperNative.setHostActiveSong(activeSong.id, activeSong.title))
+                                                if (enable) {
+                                                    if (activeSong != null) {
+                                                        onApplyJson(VesperNative.setHostActiveSong(activeSong.id, activeSong.title))
+                                                    }
+                                                    onApplyJson(VesperNative.setChoirSessionMode("HOST", "Vesper Choir Host"))
+                                                    statusBanner = "Host Server is live — singers can now join."
+                                                } else {
+                                                    VesperAudioManager.stop()
+                                                    hostSyncPlaying = false
+                                                    hostPaused = false
+                                                    val hadMembers = state.choirSession.members.isNotEmpty()
+                                                    scope.launch {
+                                                        onApplyJson(VesperNative.setHostPlayback(false, 0L, 0L))
+                                                        if (hadMembers) delay(550)
+                                                        onApplyJson(VesperNative.setChoirSessionMode("IDLE", "Vesper Choir Host"))
+                                                        statusBanner = "Host session stopped"
+                                                    }
                                                 }
-                                                onApplyJson(VesperNative.setChoirSessionMode(if (enable) "HOST" else "IDLE", "Vesper Choir Host"))
-                                                statusBanner = if (enable) "Host Server is live — singers can now join." else "Host session stopped"
                                             }
                                         )
                                     }
@@ -1163,8 +1239,6 @@ fun ChoirSyncScreen(
                                             ),
                                             modifier = Modifier.weight(1.4f).height(44.dp)
                                         ) {
-                                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                            Spacer(Modifier.width(5.dp))
                                             Text(
                                                 if (allReady) "Start Sync" else "Start Anyway",
                                                 fontSize = 13.sp,
@@ -1310,7 +1384,7 @@ fun ChoirSyncScreen(
                                                 modifier = Modifier.size(18.dp)
                                             )
                                         }
-                                        Slider(
+                                        VesperCircleSlider(
                                             value = if (isMuted) 0f else volumeLevel,
                                             onValueChange = { v ->
                                                 isMuted = false
@@ -1319,11 +1393,7 @@ fun ChoirSyncScreen(
                                                 VesperAudioManager.setVolume(v)
                                             },
                                             valueRange = 0f..1f,
-                                            colors = SliderDefaults.colors(
-                                                thumbColor = TextPrimary,
-                                                activeTrackColor = ChoirCobalt,
-                                                inactiveTrackColor = SlatePressed
-                                            ),
+                                            accent = ChoirCobalt,
                                             modifier = Modifier.weight(1f)
                                         )
                                         Text(
@@ -1387,7 +1457,66 @@ fun ChoirSyncScreen(
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text("Join Your Choir Director", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                                 OutlinedTextField(value = singerName, onValueChange = { singerName = it }, label = { Text("Your Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                                OutlinedTextField(value = pairingCodeInput, onValueChange = { pairingCodeInput = it.filter { ch -> ch.isDigit() }.take(6) }, label = { Text("6-Digit Host Pairing Code") }, placeholder = { Text("Ask Choir Director for code") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedTextField(
+                                        value = pairingCodeInput,
+                                        onValueChange = { pairingCodeInput = it.filter { ch -> ch.isDigit() }.take(6) },
+                                        label = { Text("6-Digit Pairing Code") },
+                                        placeholder = { Text("000000") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Button(
+                                        onClick = {
+                                            if (authToken.isBlank() && pairingCodeInput.trim().length != 6) {
+                                                statusBanner = "Enter the 6-digit pairing code shown on the Host device first."
+                                                return@Button
+                                            }
+                                            scope.launch {
+                                                var targetHost = discoveredMerged.firstOrNull()
+                                                if (targetHost == null && manualHostIp.isBlank()) {
+                                                    targetHost = runEnhancedWifiScan(silent = false).firstOrNull()
+                                                }
+                                                val targetIp = targetHost?.hostIp ?: manualHostIp.trim()
+                                                val targetPort = targetHost?.port ?: 18765
+                                                if (targetIp.isBlank()) {
+                                                    statusBanner = "No ChoirSync Host found yet — tap Find Nearby Choir or enter Host IP below."
+                                                    return@launch
+                                                }
+                                                statusBanner = "Connecting to ${targetHost?.name ?: targetIp}..."
+                                                ChoirSyncListenerClient.joinHost(targetIp, targetPort, memberId, singerName, preferredRole, pairingCodeInput, authToken)
+                                                    .onSuccess { res ->
+                                                        preferredRole = res.assignedRole
+                                                        authToken = res.token
+                                                        waitingApproval = !res.approval.equals("Approved", ignoreCase = true)
+                                                        connectedHostPort = targetPort
+                                                        connectedHostIp = targetIp
+                                                        statusBanner = if (waitingApproval) {
+                                                            "Join request sent • Waiting for Host approval"
+                                                        } else {
+                                                            "Connected! Assigned part: ${res.assignedRole}"
+                                                        }
+                                                    }
+                                                    .onFailure { err ->
+                                                        statusBanner = when (err) {
+                                                            is InvalidPairingCodeException -> err.message ?: "Incorrect or expired pairing code. Ask Host for the current 6-digit code."
+                                                            else -> "Connection failed: ${err.message}"
+                                                        }
+                                                    }
+                                            }
+                                        },
+                                        enabled = !isScanningWifi && (pairingCodeInput.trim().length == 6 || authToken.isNotBlank()),
+                                        colors = ButtonDefaults.buttonColors(containerColor = SingerAccent, contentColor = Color(0xFF041016)),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                                        modifier = Modifier.padding(top = 6.dp).height(54.dp)
+                                    ) {
+                                        Text("Connect", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                                    }
+                                }
                                 Text("Preferred Vocal Part (Director can reassign anytime):", color = TextSecondary, fontSize = 12.sp)
                                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     VOCAL_ROLES.take(5).forEach { role ->
@@ -1618,7 +1747,7 @@ fun ChoirSyncScreen(
                                     )
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Text("Vol", color = TextSecondary, fontSize = 11.sp)
-                                        Slider(
+                                        VesperCircleSlider(
                                             value = if (isMuted) 0f else volumeLevel,
                                             onValueChange = { v ->
                                                 isMuted = false
@@ -1627,6 +1756,7 @@ fun ChoirSyncScreen(
                                                 VesperAudioManager.setVolume(v)
                                             },
                                             valueRange = 0f..1f,
+                                            accent = SingerAccent,
                                             modifier = Modifier.weight(1f)
                                         )
                                         OutlinedButton(
@@ -1647,10 +1777,12 @@ fun ChoirSyncScreen(
                                         color = TextSecondary,
                                         fontSize = 11.sp
                                     )
-                                    Slider(
+                                    VesperCircleSlider(
                                         value = state.choirSession.calibrationOffsetMs.toFloat(),
                                         onValueChange = { onApplyJson(VesperNative.setCalibrationOffset(it.toInt())) },
-                                        valueRange = -250f..250f
+                                        valueRange = -250f..250f,
+                                        accent = SingerAccent,
+                                        modifier = Modifier.fillMaxWidth()
                                     )
                                 }
                             }
@@ -1968,13 +2100,24 @@ fun ChoirSyncScreen(
             confirmButton = {
                 Button(
                     onClick = {
+                        confirmExit = false
+                        val wasHosting = isHostScreen && state.choirSession.mode == "HOST"
+                        val hadMembers = state.choirSession.members.isNotEmpty()
                         connectedHostIp = null
                         VesperAudioManager.stop()
                         hostSyncPlaying = false
                         listenerPlaying = false
-                        onApplyJson(VesperNative.setChoirSessionMode("IDLE", ""))
-                        confirmExit = false
-                        onBackHome()
+                        if (wasHosting) {
+                            scope.launch {
+                                onApplyJson(VesperNative.setHostPlayback(false, 0L, 0L))
+                                if (hadMembers) delay(550)
+                                onApplyJson(VesperNative.setChoirSessionMode("IDLE", ""))
+                                onBackHome()
+                            }
+                        } else {
+                            onApplyJson(VesperNative.setChoirSessionMode("IDLE", ""))
+                            onBackHome()
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = LiveRed)
                 ) { Text("End and return") }

@@ -22,6 +22,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -242,6 +244,7 @@ private val VESPER_TUTORIAL_TOPICS = listOf(
 
 @Composable
 fun VesperInteractiveTutorialDialog(
+    initialTopicIndex: Int? = null,
     onDismiss: () -> Unit,
     onActionTarget: (TutorialActionTarget) -> Unit
 ) {
@@ -252,19 +255,23 @@ fun VesperInteractiveTutorialDialog(
         }.getOrDefault(false)
     }
 
-    var selectedTopicIndex by remember { mutableStateOf<Int?>(null) }
-    var currentStepIndex by remember { mutableIntStateOf(0) }
+    var selectedTopicIndex by remember(initialTopicIndex) { mutableStateOf(initialTopicIndex) }
+    var currentStepIndex by remember(initialTopicIndex) { mutableIntStateOf(0) }
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false,
+            decorFitsSystemWindows = false
+        )
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xF5070A10))
-                .statusBarsPadding()
-                .navigationBarsPadding()
+                .background(Color(0xF8070A10))
+                .systemBarsPadding()
+                .padding(bottom = 12.dp)
         ) {
             val topic = selectedTopicIndex?.let { VESPER_TUTORIAL_TOPICS.getOrNull(it) }
 
@@ -435,8 +442,10 @@ fun VesperInteractiveTutorialDialog(
                         label = "tutorial_step_transition"
                     ) { activeStep ->
                         Column(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             TutorialAnimatedStage(
                                 kind = activeStep.visual,
@@ -444,7 +453,7 @@ fun VesperInteractiveTutorialDialog(
                                 reducedMotion = reducedMotion,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(220.dp)
+                                    .height(200.dp)
                             )
 
                             Text(
@@ -485,9 +494,11 @@ fun VesperInteractiveTutorialDialog(
                         }
                     }
 
-                    // Bottom Navigation Controls: Previous / Next / Try It Now
+                    // Bottom Navigation Controls: Previous / Next / Try It Now (always safely above nav bar)
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp, bottom = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
