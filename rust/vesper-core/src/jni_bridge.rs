@@ -595,8 +595,8 @@ pub extern "system" fn Java_com_vesperworship_app_nativebridge_VesperNative_setC
     preset: JString,
     bands_csv: JString,
 ) -> jstring {
-    let preset_s = get_str(&mut env, preset);
-    let bands_s = get_str(&mut env, bands_csv);
+    let preset_s = jstr(&mut env, preset);
+    let bands_s = jstr(&mut env, bands_csv);
     let parsed_bands: Vec<f32> = bands_s
         .split(',')
         .filter_map(|part| part.trim().parse::<f32>().ok())
