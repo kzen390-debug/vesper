@@ -448,13 +448,16 @@ fun VesperHomeScreen(
                         shape = RoundedCornerShape(16.dp),
                         color = Color.White,
                         border = BorderStroke(1.5.dp, ChampagneGold.copy(alpha = 0.55f)),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.size(232.dp)
                     ) {
                         Image(
                             painter = painterResource(id = R.drawable.gcash_donate_qr),
                             contentDescription = "GCash Donate QR Code",
-                            contentScale = ContentScale.FillWidth,
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(8.dp)
+                                .clip(RoundedCornerShape(12.dp))
                         )
                     }
                     Text(

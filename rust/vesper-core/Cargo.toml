@@ -1,6 +1,6 @@
 [package]
 name = "vesper_core"
-version = "2.2.42"
+version = "2.3.0"
 edition = "2021"
 
 [lib]
