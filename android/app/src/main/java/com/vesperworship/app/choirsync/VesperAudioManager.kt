@@ -3,6 +3,7 @@ package com.vesperworship.app.choirsync
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.media.audiofx.Equalizer
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -28,6 +29,104 @@ object VesperAudioManager {
     private var muted: Boolean = false
     private var currentSpeed: Float = 1.0f
     private val playbackGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+    private var equalizer: Equalizer? = null
+    private var eqEnabled: Boolean = false
+    private var eqPresetName: String = "Flat"
+    private val eqBandGains = floatArrayOf(0f, 0f, 0f, 0f, 0f) // 5 bands: 60Hz, 230Hz, 910Hz, 3.6kHz, 14kHz in [-1f..1f]
+
+    val EQ_BAND_LABELS = listOf("60Hz", "230Hz", "910Hz", "3.6kHz", "14kHz")
+    val EQ_PRESETS: Map<String, List<Float>> = linkedMapOf(
+        "Flat" to listOf(0f, 0f, 0f, 0f, 0f),
+        "Vocal Boost" to listOf(-0.15f, 0.15f, 0.55f, 0.45f, 0.10f),
+        "Choir Warm" to listOf(0.25f, 0.35f, 0.25f, 0.10f, -0.05f),
+        "Bass Boost" to listOf(0.65f, 0.40f, 0.05f, 0f, 0f),
+        "Crisp Treble" to listOf(-0.10f, 0f, 0.20f, 0.50f, 0.65f)
+    )
+
+    private fun releaseEqualizer() {
+        runCatching { equalizer?.release() }
+        equalizer = null
+    }
+
+    private fun attachEqualizerTo(mp: MediaPlayer?) {
+        releaseEqualizer()
+        if (mp == null) return
+        runCatching {
+            val sessionId = mp.audioSessionId
+            if (sessionId > 0) {
+                val eq = Equalizer(0, sessionId)
+                eq.enabled = eqEnabled
+                applyBandsToEqualizer(eq)
+                equalizer = eq
+            }
+        }
+    }
+
+    private fun applyBandsToEqualizer(eq: Equalizer) {
+        runCatching {
+            val range = eq.bandLevelRange
+            val minMb = range[0].toInt()
+            val maxMb = range[1].toInt()
+            val numBands = eq.numberOfBands.toInt().coerceAtLeast(1)
+            for (b in 0 until numBands) {
+                val mappedIdx = ((b.toFloat() / numBands.toFloat()) * eqBandGains.size).toInt().coerceIn(0, eqBandGains.lastIndex)
+                val norm = eqBandGains[mappedIdx].coerceIn(-1f, 1f)
+                val level = if (norm >= 0f) (norm * maxMb).toInt() else (norm * (-minMb)).toInt()
+                eq.setBandLevel(b.toShort(), level.coerceIn(minMb, maxMb).toShort())
+            }
+        }
+    }
+
+    fun isEqEnabled(): Boolean = eqEnabled
+    fun getEqPreset(): String = eqPresetName
+    fun getEqBandGains(): List<Float> = eqBandGains.toList()
+
+    fun setEqEnabled(enabled: Boolean) {
+        eqEnabled = enabled
+        val eq = equalizer
+        if (eq != null) {
+            runCatching {
+                eq.enabled = enabled
+                if (enabled) applyBandsToEqualizer(eq)
+            }
+        } else if (enabled && player != null) {
+            attachEqualizerTo(player)
+        }
+    }
+
+    fun applyEqPreset(presetName: String) {
+        val values = EQ_PRESETS[presetName] ?: return
+        eqPresetName = presetName
+        for (i in eqBandGains.indices) {
+            eqBandGains[i] = values.getOrElse(i) { 0f }
+        }
+        eqEnabled = presetName != "Flat"
+        val eq = equalizer
+        if (eq != null) {
+            runCatching {
+                eq.enabled = eqEnabled
+                applyBandsToEqualizer(eq)
+            }
+        } else if (eqEnabled && player != null) {
+            attachEqualizerTo(player)
+        }
+    }
+
+    fun setEqBandGain(bandIndex: Int, normalizedGain: Float) {
+        if (bandIndex !in eqBandGains.indices) return
+        eqBandGains[bandIndex] = normalizedGain.coerceIn(-1f, 1f)
+        eqPresetName = "Custom"
+        eqEnabled = true
+        val eq = equalizer
+        if (eq != null) {
+            runCatching {
+                eq.enabled = true
+                applyBandsToEqualizer(eq)
+            }
+        } else if (player != null) {
+            attachEqualizerTo(player)
+        }
+    }
 
     fun isYouTubeUrl(url: String): Boolean {
         val lower = url.trim().lowercase()
@@ -146,6 +245,7 @@ object VesperAudioManager {
             ready.start()
             player = ready
             currentPath = path
+            attachEqualizerTo(ready)
             true
         }.getOrDefault(false)
     }
@@ -211,6 +311,7 @@ object VesperAudioManager {
 
     fun stop() {
         playbackGeneration.incrementAndGet()
+        releaseEqualizer()
         releasePrewarmed()
         runCatching {
             player?.stop()

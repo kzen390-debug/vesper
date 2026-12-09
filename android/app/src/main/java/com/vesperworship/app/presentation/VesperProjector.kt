@@ -5,16 +5,19 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
-import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.LayerDrawable
-import java.io.File
-import android.graphics.Typeface
+import android.os.Build
 import android.os.Bundle
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
 import android.util.TypedValue
 import android.view.Display
 import android.view.Gravity
@@ -22,14 +25,13 @@ import android.view.View
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import com.vesperworship.app.R
+import java.io.File
 
 class VesperProjector(context: Context, display: Display) : Presentation(context, display) {
     private lateinit var root: LinearLayout
     private lateinit var logoView: ImageView
     private lateinit var titleView: TextView
     private lateinit var bodyView: TextView
-    private lateinit var footerView: TextView
     private var cachedBgPath: String = ""
     private var cachedBgDrawable: LayerDrawable? = null
 
@@ -71,11 +73,15 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val dm = context.resources.displayMetrics
+        val padX = (dm.widthPixels * 0.06f).toInt().coerceIn(48, 140)
+        val padY = (dm.heightPixels * 0.055f).toInt().coerceIn(32, 96)
+
         root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setBackgroundColor(Color.parseColor("#0B0E11"))
-            setPadding(84, 56, 84, 56)
+            setPadding(padX, padY, padX, padY)
         }
         val emblemBmp = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888).also { bmp ->
             val c = Canvas(bmp)
@@ -107,37 +113,34 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
         logoView = ImageView(context).apply {
             setImageBitmap(emblemBmp)
             scaleType = ImageView.ScaleType.FIT_CENTER
-            val px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 116f, context.resources.displayMetrics).toInt()
+            val px = (dm.heightPixels * 0.16f).toInt().coerceIn(96, 220)
             layoutParams = LinearLayout.LayoutParams(px, px).apply { bottomMargin = 24 }
             visibility = View.GONE
         }
         titleView = TextView(context).apply {
             setTextColor(Color.parseColor("#D4A359"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
             text = "VESPER"
-            setPadding(0, 0, 0, 22)
+            setPadding(0, 0, 0, (dm.heightPixels * 0.024f).toInt().coerceIn(14, 36))
         }
         bodyView = TextView(context).apply {
             setTextColor(Color.parseColor("#F5F2EB"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 38f)
             typeface = Typeface.SERIF
             gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
             text = "Standby — Ready for projection"
-        }
-        footerView = TextView(context).apply {
-            setTextColor(Color.parseColor("#8D99A8"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            typeface = Typeface.MONOSPACE
-            gravity = Gravity.CENTER
-            setPadding(0, 28, 0, 0)
-            text = "STANDBY"
         }
         root.addView(logoView)
         root.addView(titleView)
         root.addView(bodyView)
-        root.addView(footerView)
         setContentView(root)
     }
 
@@ -169,16 +172,61 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
         else -> Gravity.CENTER
     }
 
-    private fun computeAutoFitSp(text: String, baseSp: Float): Float {
-        val len = text.length
-        val lines = text.count { it == '\n' } + 1
-        val factor = when {
-            len > 360 || lines >= 8 -> 0.64f
-            len > 260 || lines >= 6 -> 0.76f
-            len > 170 || lines >= 5 -> 0.86f
-            else -> 1.0f
+    private fun measureTextHeightPx(
+        text: String,
+        textSizePx: Float,
+        typeface: Typeface,
+        widthPx: Int,
+        lineMult: Float
+    ): Int {
+        if (text.isBlank() || widthPx <= 0) return 0
+        val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.textSize = textSizePx
+            this.typeface = typeface
         }
-        return (baseSp * factor).coerceIn(18f, 68f)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            StaticLayout.Builder.obtain(text, 0, text.length, tp, widthPx)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setLineSpacing(0f, lineMult)
+                .setIncludePad(true)
+                .build()
+                .height
+        } else {
+            @Suppress("DEPRECATION")
+            StaticLayout(text, tp, widthPx, Layout.Alignment.ALIGN_CENTER, lineMult, 0f, true).height
+        }
+    }
+
+    private fun applyFittedSizes(
+        showTitle: Boolean,
+        titleText: String,
+        bodyText: String,
+        desiredTitlePx: Float,
+        desiredBodyPx: Float,
+        bodyTypeface: Typeface,
+        lineMult: Float
+    ) {
+        val dm = context.resources.displayMetrics
+        val availW = (if (root.width > 0) root.width else dm.widthPixels) - root.paddingLeft - root.paddingRight
+        val availH = ((if (root.height > 0) root.height else dm.heightPixels) - root.paddingTop - root.paddingBottom) * 0.94f
+        val titleTf = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        val titleGap = if (showTitle) titleView.paddingBottom else 0
+
+        var tPx = desiredTitlePx
+        var bPx = desiredBodyPx
+        val minBodyPx = (dm.heightPixels * 0.022f).coerceAtLeast(16f)
+        val minTitlePx = (dm.heightPixels * 0.018f).coerceAtLeast(14f)
+
+        for (i in 0 until 24) {
+            val tH = if (showTitle) measureTextHeightPx(titleText, tPx, titleTf, availW, 1.15f) + titleGap else 0
+            val bH = measureTextHeightPx(bodyText, bPx, bodyTypeface, availW, lineMult)
+            if (tH + bH <= availH || bPx <= minBodyPx) break
+            bPx = (bPx * 0.92f).coerceAtLeast(minBodyPx)
+            tPx = (tPx * 0.92f).coerceAtLeast(minTitlePx)
+        }
+
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_PX, tPx)
+        bodyView.setTextSize(TypedValue.COMPLEX_UNIT_PX, bPx)
     }
 
     fun render(
@@ -187,7 +235,7 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
         title: String,
         subtitle: String,
         pageText: String,
-        pageInfo: String,
+        @Suppress("UNUSED_PARAMETER") pageInfo: String,
         scalePercent: Int,
         sourceKind: String = "SCRIPTURE",
         currentPage: Int = 0,
@@ -198,6 +246,8 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
         customBgPath: String = ""
     ) {
         if (!::root.isInitialized) return
+        val dm = context.resources.displayMetrics
+        val vh = (if (root.height > 0) root.height else dm.heightPixels).coerceAtLeast(320).toFloat()
         val (bg, fg, acc) = themeColors(themeId)
         val scale = scalePercent.coerceIn(70, 160) / 100f
         val lineMult = lineSpacingPct.coerceIn(105, 190) / 100f
@@ -208,64 +258,117 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
                 titleView.visibility = View.GONE
                 applyBackground(Color.BLACK, customBgPath, blackout = true)
                 bodyView.text = ""
-                footerView.text = ""
             }
             "LOGO" -> {
                 logoView.visibility = View.VISIBLE
                 titleView.visibility = View.VISIBLE
                 applyBackground(bg, customBgPath, blackout = false)
                 titleView.setTextColor(acc)
+                titleView.gravity = Gravity.CENTER
+                titleView.setTextSize(TypedValue.COMPLEX_UNIT_PX, vh * 0.055f)
                 bodyView.setTextColor(fg)
                 titleView.text = "VESPER"
                 bodyView.gravity = Gravity.CENTER
                 bodyView.typeface = Typeface.SANS_SERIF
-                bodyView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
+                bodyView.setTextSize(TypedValue.COMPLEX_UNIT_PX, vh * 0.032f)
                 bodyView.text = "WORSHIP  •  REHEARSE  •  PRESENT"
-                footerView.text = ""
             }
             "LIVE" -> {
                 logoView.visibility = View.GONE
                 applyBackground(bg, customBgPath, blackout = false)
+                val alignGravity = resolveGravity(textAlign)
                 titleView.setTextColor(acc)
-                bodyView.gravity = resolveGravity(textAlign)
-                bodyView.typeface = resolveTypeface(fontFamily, fontWeight)
+                titleView.gravity = alignGravity
+                bodyView.gravity = alignGravity
+                val bodyTf = resolveTypeface(fontFamily, fontWeight)
+                bodyView.typeface = bodyTf
                 bodyView.setLineSpacing(0f, lineMult)
 
-                val isHymn = sourceKind.equals("HYMN", ignoreCase = true)
-                val isTitleSlide = isHymn && currentPage == 0
+                val sk = sourceKind.uppercase()
+                val isHymn = sk == "HYMN" || sk == "SERMON"
+                val isSermonSlide = sk == "SERMON_SLIDE"
+                val isTitleSlide = (isHymn && currentPage == 0) || (isSermonSlide && pageText.isBlank() && title.isNotBlank())
 
-                if (isTitleSlide) {
-                    titleView.visibility = View.GONE
-                    bodyView.setTextColor(acc)
-                    bodyView.typeface = resolveTypeface(fontFamily, "bold")
-                    bodyView.setTextSize(TypedValue.COMPLEX_UNIT_SP, computeAutoFitSp(pageText, 48f * scale))
-                    bodyView.text = pageText
-                } else if (isHymn) {
-                    // Lyrics-only slide: hide repeated title header!
-                    titleView.visibility = View.GONE
-                    bodyView.setTextColor(fg)
-                    bodyView.setTextSize(TypedValue.COMPLEX_UNIT_SP, computeAutoFitSp(pageText, 38f * scale))
-                    bodyView.text = pageText
-                } else {
-                    titleView.visibility = View.VISIBLE
-                    titleView.text = if (subtitle.isNotBlank()) "$title  •  $subtitle" else title
-                    bodyView.setTextColor(fg)
-                    bodyView.setTextSize(TypedValue.COMPLEX_UNIT_SP, computeAutoFitSp(pageText, 35f * scale))
-                    bodyView.text = pageText
+                when {
+                    isTitleSlide -> {
+                        titleView.visibility = View.GONE
+                        val boldTf = resolveTypeface(fontFamily, "bold")
+                        bodyView.setTextColor(acc)
+                        bodyView.typeface = boldTf
+                        val displayText = pageText.ifBlank { title }
+                        bodyView.text = displayText
+                        applyFittedSizes(
+                            showTitle = false,
+                            titleText = "",
+                            bodyText = displayText,
+                            desiredTitlePx = vh * 0.050f * scale,
+                            desiredBodyPx = vh * 0.112f * scale,
+                            bodyTypeface = boldTf,
+                            lineMult = lineMult
+                        )
+                    }
+                    isSermonSlide -> {
+                        val heading = title.trim()
+                        val showHeading = heading.isNotBlank()
+                        titleView.visibility = if (showHeading) View.VISIBLE else View.GONE
+                        titleView.text = heading
+                        bodyView.setTextColor(fg)
+                        bodyView.text = pageText
+                        applyFittedSizes(
+                            showTitle = showHeading,
+                            titleText = heading,
+                            bodyText = pageText,
+                            desiredTitlePx = vh * 0.052f * scale,
+                            desiredBodyPx = vh * 0.086f * scale,
+                            bodyTypeface = bodyTf,
+                            lineMult = lineMult
+                        )
+                    }
+                    isHymn -> {
+                        titleView.visibility = View.GONE
+                        bodyView.setTextColor(fg)
+                        bodyView.text = pageText
+                        applyFittedSizes(
+                            showTitle = false,
+                            titleText = "",
+                            bodyText = pageText,
+                            desiredTitlePx = vh * 0.048f * scale,
+                            desiredBodyPx = vh * 0.092f * scale,
+                            bodyTypeface = bodyTf,
+                            lineMult = lineMult
+                        )
+                    }
+                    else -> {
+                        val headerText = if (subtitle.isNotBlank()) "$title  •  $subtitle" else title
+                        titleView.visibility = View.VISIBLE
+                        titleView.text = headerText
+                        bodyView.setTextColor(fg)
+                        bodyView.text = pageText
+                        applyFittedSizes(
+                            showTitle = true,
+                            titleText = headerText,
+                            bodyText = pageText,
+                            desiredTitlePx = vh * 0.048f * scale,
+                            desiredBodyPx = vh * 0.084f * scale,
+                            bodyTypeface = bodyTf,
+                            lineMult = lineMult
+                        )
+                    }
                 }
-                footerView.text = pageInfo
             }
             else -> {
                 logoView.visibility = View.VISIBLE
                 titleView.visibility = View.VISIBLE
                 applyBackground(bg, customBgPath, blackout = false)
                 titleView.setTextColor(acc)
+                titleView.gravity = Gravity.CENTER
+                titleView.setTextSize(TypedValue.COMPLEX_UNIT_PX, vh * 0.050f)
                 bodyView.setTextColor(fg)
                 titleView.text = "VESPER"
                 bodyView.gravity = Gravity.CENTER
-                bodyView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
+                bodyView.typeface = Typeface.SERIF
+                bodyView.setTextSize(TypedValue.COMPLEX_UNIT_PX, vh * 0.040f)
                 bodyView.text = "Standby — Ready for projection"
-                footerView.text = "STANDBY"
             }
         }
     }

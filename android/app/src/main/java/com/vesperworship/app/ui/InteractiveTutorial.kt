@@ -263,15 +263,17 @@ fun VesperInteractiveTutorialDialog(
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             dismissOnClickOutside = false,
-            decorFitsSystemWindows = false
+            decorFitsSystemWindows = true
         )
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color(0xF8070A10))
-                .systemBarsPadding()
-                .padding(bottom = 12.dp)
+                .safeDrawingPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(bottom = 14.dp)
         ) {
             val topic = selectedTopicIndex?.let { VESPER_TUTORIAL_TOPICS.getOrNull(it) }
 
@@ -494,11 +496,12 @@ fun VesperInteractiveTutorialDialog(
                         }
                     }
 
-                    // Bottom Navigation Controls: Previous / Next / Try It Now (always safely above nav bar)
+                    // Bottom Navigation Controls: Previous / Next / Try It Now (always safely above 3-button & gesture nav bars)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 4.dp, bottom = 10.dp),
+                            .navigationBarsPadding()
+                            .padding(top = 6.dp, bottom = 14.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {

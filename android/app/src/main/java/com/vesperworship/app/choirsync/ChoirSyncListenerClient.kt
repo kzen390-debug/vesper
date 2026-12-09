@@ -1,8 +1,14 @@
 package com.vesperworship.app.choirsync
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.SystemClock
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
 import com.vesperworship.app.model.DiscoveredHostUi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -99,15 +105,59 @@ object ChoirSyncListenerClient {
      * Multi-sample NTP minimum-RTT clock sync.
      * Stores both wall offset and monotonic elapsedRealtime anchor.
      */
+    /**
+     * Acquires a low-latency Wi-Fi lock + Multicast lock to disable 5 GHz / 2.4 GHz
+     * Wi-Fi power-save (DTIM sleep) spikes during active ChoirSync rehearsals.
+     */
+    class WifiLowLatencyHandle(
+        private val wifiLock: WifiManager.WifiLock?,
+        private val multicastLock: WifiManager.MulticastLock?
+    ) {
+        fun release() {
+            runCatching { if (wifiLock?.isHeld == true) wifiLock.release() }
+            runCatching { if (multicastLock?.isHeld == true) multicastLock.release() }
+        }
+    }
+
+    fun acquireWifiLowLatency(context: Context, tag: String = "vesper_choirsync_ll"): WifiLowLatencyHandle {
+        val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        val wifiLock = runCatching {
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifi?.createWifiLock(mode, tag)?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }.getOrNull()
+        val multicastLock = runCatching {
+            wifi?.createMulticastLock("${tag}_mc")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }.getOrNull()
+        return WifiLowLatencyHandle(wifiLock, multicastLock)
+    }
+
+    /**
+     * Multi-sample NTP minimum-RTT clock sync with 1 discarded warm-up ping to wake
+     * 5 GHz Wi-Fi radios and eliminate initial association jitter.
+     */
     suspend fun measureClockOffset(hostIp: String, port: Int): Result<ClockSyncResult> = withContext(Dispatchers.IO) {
         runCatching {
             requireLanHost(hostIp)
+            // Warm-up ping (discarded) to wake 5 GHz radio / ARP cache
+            runCatching { httpGet("http://$hostIp:$port/api/time", connectMs = 1_200, readMs = 1_200) }
+
             var bestRtt = Long.MAX_VALUE
             var bestOffset = 0L
             var bestHostEpoch = System.currentTimeMillis()
             var bestElapsed = SystemClock.elapsedRealtime()
 
-            repeat(4) {
+            for (sample in 0 until 5) {
                 val e0 = SystemClock.elapsedRealtime()
                 val t0 = System.currentTimeMillis()
                 val body = httpGet("http://$hostIp:$port/api/time", connectMs = 1_500, readMs = 1_500)
@@ -121,6 +171,7 @@ object ChoirSyncListenerClient {
                     bestHostEpoch = hostNow + rtt / 2L
                     bestElapsed = e1
                 }
+                if (sample >= 2 && bestRtt <= 18L) break
             }
             ClockSyncResult(
                 offsetMs = bestOffset,
@@ -129,6 +180,78 @@ object ChoirSyncListenerClient {
                 localElapsedAtSyncMs = bestElapsed
             )
         }
+    }
+
+    /**
+     * Sends UDP ChoirSync discovery probes to BOTH 255.255.255.255 and every active
+     * interface's directed subnet broadcast (e.g. 192.168.x.255) so 5 GHz routers
+     * and 5 GHz Android Hotspots that filter global broadcast still reply immediately.
+     */
+    suspend fun discoverUdpDirectedHosts(udpPort: Int = 18764): List<DiscoveredHostUi> = withContext(Dispatchers.IO) {
+        val found = mutableListOf<DiscoveredHostUi>()
+        runCatching {
+            val targets = linkedSetOf("255.255.255.255")
+            val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+            for (ni in interfaces) {
+                if (!ni.isUp || ni.isLoopback) continue
+                val n = ni.name.lowercase()
+                if (n.startsWith("rmnet") || n.startsWith("ccmni") || n.startsWith("tun") || n.startsWith("dummy")) continue
+                for (ia in ni.interfaceAddresses) {
+                    val bcast = ia.broadcast
+                    if (bcast is Inet4Address) {
+                        bcast.hostAddress?.let { targets.add(it) }
+                    }
+                    val addr = ia.address
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        val ip = addr.hostAddress ?: continue
+                        val parts = ip.split(".")
+                        if (parts.size == 4 && isPrivateLanHost(ip)) {
+                            targets.add("${parts[0]}.${parts[1]}.${parts[2]}.255")
+                        }
+                    }
+                }
+            }
+            val nonce = (System.currentTimeMillis() % 1_000_000L).toString()
+            val payload = "VESPER_DISCOVER:$nonce".toByteArray(Charsets.UTF_8)
+            DatagramSocket().use { sock ->
+                sock.broadcast = true
+                sock.soTimeout = 450
+                for (round in 0 until 2) {
+                    for (t in targets) {
+                        runCatching {
+                            val addr = InetAddress.getByName(t)
+                            sock.send(DatagramPacket(payload, payload.size, addr, udpPort))
+                        }
+                    }
+                    if (round == 0) Thread.sleep(80)
+                }
+                val buf = ByteArray(512)
+                repeat(16) {
+                    val pkt = DatagramPacket(buf, buf.size)
+                    try {
+                        sock.receive(pkt)
+                        val text = String(pkt.data, 0, pkt.length, Charsets.UTF_8)
+                        val parts = text.split("|")
+                        if (parts.size >= 5 && parts[0] == "VESPER_HOST" && parts[1] == nonce) {
+                            val ip = pkt.address?.hostAddress ?: return@repeat
+                            if (found.none { it.hostIp == ip }) {
+                                found.add(
+                                    DiscoveredHostUi(
+                                        name = parts[2],
+                                        hostIp = ip,
+                                        port = parts[3].toIntOrNull() ?: 18765,
+                                        activeSong = parts[4]
+                                    )
+                                )
+                            }
+                        }
+                    } catch (_: Throwable) {
+                        return@repeat
+                    }
+                }
+            }
+        }
+        found
     }
 
     /**
@@ -154,9 +277,12 @@ object ChoirSyncListenerClient {
      * Fast parallel LAN & Hotspot HTTP host scanner using the unauthenticated minimal
      * `/api/discover` endpoint (no session data, lyrics, or members exposed).
      */
-    suspend fun scanLanSubnetForHosts(port: Int = 18765): List<DiscoveredHostUi> = withContext(Dispatchers.IO) {
-        val localIps = collectPrivateIpv4Addresses()
+    suspend fun scanLanSubnetForHosts(port: Int = 18765, context: Context? = null): List<DiscoveredHostUi> = withContext(Dispatchers.IO) {
+        val localIps = collectPrivateIpv4Addresses(context)
         val candidateIps = linkedSetOf<String>()
+        if (context != null) {
+            collectWifiGatewayIps(context).forEach { candidateIps.add(it) }
+        }
 
         for (localIp in localIps) {
             val parts = localIp.split(".")
@@ -215,8 +341,46 @@ object ChoirSyncListenerClient {
         }.getOrNull()
     }
 
-    private fun collectPrivateIpv4Addresses(): List<String> {
+    private fun collectWifiGatewayIps(context: Context): List<String> {
+        val gateways = mutableListOf<String>()
+        runCatching {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val networks = cm?.allNetworks.orEmpty()
+            for (net in networks) {
+                val caps = cm?.getNetworkCapabilities(net) ?: continue
+                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue
+                val lp = cm.getLinkProperties(net) ?: continue
+                for (route in lp.routes) {
+                    val gw = route.gateway
+                    if (gw is Inet4Address) {
+                        val ip = gw.hostAddress
+                        if (ip != null && isPrivateLanHost(ip)) gateways.add(ip)
+                    }
+                }
+            }
+        }
+        return gateways.distinct()
+    }
+
+    private fun collectPrivateIpv4Addresses(context: Context? = null): List<String> {
         val result = mutableListOf<String>()
+        if (context != null) {
+            runCatching {
+                val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                for (net in cm?.allNetworks.orEmpty()) {
+                    val caps = cm?.getNetworkCapabilities(net) ?: continue
+                    if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue
+                    val lp = cm.getLinkProperties(net) ?: continue
+                    for (la in lp.linkAddresses) {
+                        val addr = la.address
+                        if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                            val ip = addr.hostAddress
+                            if (ip != null && isPrivateLanHost(ip)) result.add(ip)
+                        }
+                    }
+                }
+            }
+        }
         runCatching {
             val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
             for (ni in interfaces) {
@@ -456,7 +620,7 @@ object ChoirSyncListenerClient {
             if (code == 403 && status.equals("Pending", ignoreCase = true)) {
                 throw PendingApprovalException(errMsg.ifBlank { "Waiting for host approval" })
             }
-            if (code == 401 && errMsg.contains("pairing code", ignoreCase = true)) {
+            if ((code == 401 || code == 403) && errMsg.contains("pairing code", ignoreCase = true)) {
                 throw InvalidPairingCodeException(errMsg)
             }
             if (code == 401 || code == 403) {

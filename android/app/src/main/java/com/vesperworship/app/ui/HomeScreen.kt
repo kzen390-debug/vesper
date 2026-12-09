@@ -503,18 +503,19 @@ fun VesperHomeScreen(
         "announcements" -> InfoDialog(
             title = "What's New in v${BuildConfig.VERSION_NAME}",
             body = "BUG FIXES\n" +
-                "• Fixed a Worship Present slider bug where dragging Line Spacing could revert Font Family, Weight, or Alignment settings, and improved edge-to-edge circular slider touch accuracy.\n" +
-                "• Fixed Android system Back button bypassing exit confirmation in ChoirSync and Worship Present, and guaranteed audio stops cleanly on exit.\n" +
-                "• Fixed a critical HDMI Projector Blackout crash (infinite recursion) and added high-res background downsampling + off-main-thread image copying in Worship Present.\n" +
-                "• Eliminated unsafe null force-unwraps across Worship Present, ChoirSync, and Offline Share dialogs.\n" +
-                "• Fixed ChoirSync Host player disappearing before playback or after Stop, and added pre-start seeking so you can cue any timestamp before pressing Start Sync.\n" +
-                "• Fixed a Start Sync / Stop race condition, offloaded Singer audio preparation off the main thread, and fixed missing auth token on Singer download-retry status.\n" +
-                "• Fixed ChoirSync multi-device stuttering, Host exit stop sync, and Interactive Tutorial bottom button clipping.\n\n" +
+                "• Fixed Interactive Tutorial bottom buttons being covered by Android's 3-button navigation bar.\n" +
+                "• Fixed Worship Present Presentation Scale not scaling monitor text or mirroring accurately across phone preview, HDMI projector, and LAN display, and removed page numbering / overlay chrome so text fits cleanly.\n" +
+                "• Fixed Sermon Notes jumping back to the Title slide when editing text and projecting again.\n" +
+                "• Removed the broken LAN status badge from the Worship Present top bar.\n" +
+                "• Fixed ChoirSync multi-device sync drift, pre-roll countdown spin, and HTTP 403 pairing code error handling.\n\n" +
                 "IMPROVEMENTS\n" +
-                "• Restored the GCash Donation QR code directly from your original photo as a crisp nodpi PNG so InstaPay and QR modules scan cleanly without blur.\n" +
-                "• Tactile circular sliders, swipe-to-expand/collapse ChoirSync Host dock, and 1-tap Connect beside the Pairing Code.\n\n" +
+                "• Added 5 GHz Wi-Fi & Hotspot support for ChoirSync discovery and low-latency sync (directed subnet UDP broadcast, LinkProperties gateway scan, and Wi-Fi Low-Latency Lock).\n" +
+                "• Redesigned ChoirSync Host dock with a 3-button switcher (Controls · Audio & Sync · Members) and removed the redundant Controls text link.\n" +
+                "• Renamed the Worship Present Themes tab to Customize.\n\n" +
                 "NEW FEATURES\n" +
-                "• First-Install Animated Interactive Tutorial with step-by-step guides for Worship Present, Library Audio, ChoirSync, and Offline QR Sharing."
+                "• New ChoirSync Audio & Sync panel combining Vocal Parts (Full Mix, Soprano, Alto, Tenor, Bass), Song Volume, 5-Band Equalizer with presets, and All-Devices Sync controls.\n" +
+                "• Structured Sermon Notes with '+ Add Outline & Key Points Slide' and independent Show Title / Show Live / Points Only controls.\n" +
+                "• Delete songs (with confirmation) directly in ChoirSync and Library → ChoirSync."
         ) { activeModal = null }
 
         "updates" -> AlertDialog(

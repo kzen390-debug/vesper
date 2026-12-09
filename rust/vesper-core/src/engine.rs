@@ -682,6 +682,18 @@ impl VesperEngine {
 
     pub fn remove_choir_song(&mut self, song_id: &str) {
         self.choir_songs.retain(|s| s.id != song_id);
+        if self.choir_session.active_song_id == song_id {
+            self.choir_session.is_playing = false;
+            self.choir_session.start_at_host_ms = 0;
+            self.choir_session.start_position_ms = 0;
+            if let Some(first) = self.choir_songs.first() {
+                self.choir_session.active_song_id = first.id.clone();
+                self.choir_session.active_song_title = first.title.clone();
+            } else {
+                self.choir_session.active_song_id.clear();
+                self.choir_session.active_song_title.clear();
+            }
+        }
         self.bump_manifest_rev();
         self.save_to_disk();
     }

@@ -472,6 +472,15 @@ pub fn paginate_slide(
     let kind = source_kind.trim().to_uppercase();
     let clamped = scale_percent.clamp(70, 160);
 
+    if kind == "SERMON_SLIDE" {
+        let cleaned = body.replace("\r\n", "\n");
+        let trimmed = cleaned.trim();
+        if trimmed.is_empty() {
+            return vec![title.trim().to_string()];
+        }
+        return vec![trimmed.to_string()];
+    }
+
     if kind == "HYMN" || kind == "SERMON" {
         let mut pages = Vec::new();
         let clean_title = title.trim();

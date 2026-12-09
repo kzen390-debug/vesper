@@ -69,10 +69,9 @@ const RECEIVER_HTML: &str = r##"<!doctype html>
   .wrap{display:flex;flex-direction:column;justify-content:center;align-items:center;height:100%;width:100%;padding:6vh 7vw;box-sizing:border-box;text-align:center;transition:opacity .2s}
   .blackout{background:#000!important}
   .blackout .wrap{opacity:0}
-  .title{font-family:system-ui,sans-serif;color:#D4A359;letter-spacing:.12em;text-transform:uppercase;font-size:clamp(14px,2.1vw,26px);margin-bottom:20px}
-  .body{max-width:88vw;width:100%;white-space:pre-line;word-wrap:break-word;overflow-wrap:break-word}
-  .title-slide{font-size:clamp(30px,5.2vw,72px);font-weight:700;letter-spacing:-.01em}
-  .badge{position:fixed;bottom:14px;right:18px;font-family:monospace;font-size:11px;color:#8D99A8;opacity:.55}
+  .title{font-family:system-ui,sans-serif;color:#D4A359;letter-spacing:.08em;text-transform:uppercase;font-weight:700;margin-bottom:2.4vh;max-width:90vw;width:100%}
+  .body{max-width:90vw;width:100%;white-space:pre-line;word-wrap:break-word;overflow-wrap:break-word}
+  .title-slide{font-weight:700;letter-spacing:-.01em}
   .gate{position:fixed;inset:0;background:rgba(5,7,11,.94);display:none;align-items:center;justify-content:center;z-index:20;font-family:system-ui,sans-serif}
   .gate-card{background:#121722;border:1px solid rgba(212,163,89,.35);border-radius:18px;padding:28px 24px;max-width:360px;width:90%;text-align:center}
   .gate-card h2{margin:0 0 8px;color:#F5F2EB;font-size:20px}
@@ -97,7 +96,7 @@ const RECEIVER_HTML: &str = r##"<!doctype html>
   <div id="title" class="title">VESPER</div>
   <div id="body" class="body" style="font-size:38px">Word and worship, in sync.</div>
 </div>
-<div id="badge" class="badge">STANDBY</div>
+
 <script>
 const themes = {
   obsidian: ['#0B0E11','#F5F2EB','#D4A359'],
@@ -142,15 +141,134 @@ codeBtn.addEventListener('click', () => {
 });
 codeInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') codeBtn.click(); });
 
-function fitBody(el, basePx) {
-  let px = basePx;
-  el.style.fontSize = px + 'px';
-  const maxH = window.innerHeight * 0.78;
-  while (el.scrollHeight > maxH && px > 16) {
-    px = Math.max(16, Math.floor(px * 0.92));
-    el.style.fontSize = px + 'px';
+let lastSnap = null;
+function fitWrap(titleEl, bodyEl, titlePx, bodyPx) {
+  let tPx = titlePx;
+  let bPx = bodyPx;
+  titleEl.style.fontSize = tPx + 'px';
+  bodyEl.style.fontSize = bPx + 'px';
+  const maxH = window.innerHeight * 0.86;
+  const maxW = window.innerWidth * 0.90;
+  for (let i = 0; i < 24; i++) {
+    const totalH = (titleEl.style.display === 'none' ? 0 : titleEl.offsetHeight + 18) + bodyEl.scrollHeight;
+    const tooWide = bodyEl.scrollWidth > maxW + 2;
+    if (totalH <= maxH && !tooWide) break;
+    if (bPx <= 14) break;
+    bPx = Math.max(14, Math.floor(bPx * 0.92));
+    tPx = Math.max(12, Math.floor(tPx * 0.92));
+    titleEl.style.fontSize = tPx + 'px';
+    bodyEl.style.fontSize = bPx + 'px';
   }
 }
+
+function renderSnapshot(d) {
+  const b = document.body;
+  const w = document.getElementById('wrap');
+  const t = document.getElementById('title');
+  const c = document.getElementById('body');
+  const logoWrap = document.getElementById('logoWrap');
+  const [bg, fg, acc] = themes[d.theme_id] || themes.obsidian;
+  const bgUrl = `/api/bg?token=${encodeURIComponent(accessToken)}&t=${d.updated_at_ms || 0}`;
+  const vh = Math.max(320, window.innerHeight || 720);
+  const scale = Math.min(1.6, Math.max(0.7, (d.scale_percent || 100) / 100));
+
+  if(d.status === 'BLACKOUT'){
+    b.classList.add('blackout');
+    logoWrap.style.display = 'none';
+  } else if(d.status === 'LOGO'){
+    b.classList.remove('blackout');
+    const hasBg = d.custom_bg_path && d.custom_bg_path.length > 0;
+    b.style.background = hasBg
+      ? `linear-gradient(rgba(6,9,14,0.52),rgba(6,9,14,0.62)), url('${bgUrl}') center/cover no-repeat`
+      : bg;
+    b.style.color = fg; t.style.color = acc;
+    logoWrap.style.display = 'block';
+    w.style.textAlign = 'center';
+    t.style.textAlign = 'center';
+    t.style.display = 'block';
+    t.style.fontSize = Math.round(vh * 0.055) + 'px';
+    t.textContent = 'VESPER';
+    c.className = 'body';
+    c.style.textAlign = 'center';
+    c.style.fontFamily = fonts.sans;
+    c.style.fontWeight = '400';
+    c.style.lineHeight = '1.35';
+    c.style.fontSize = Math.round(vh * 0.032) + 'px';
+    c.textContent = 'WORSHIP  •  REHEARSE  •  PRESENT';
+  } else if(d.status === 'LIVE' && d.slide){
+    b.classList.remove('blackout');
+    const hasBg = d.custom_bg_path && d.custom_bg_path.length > 0;
+    b.style.background = hasBg
+      ? `linear-gradient(rgba(6,9,14,0.52),rgba(6,9,14,0.62)), url('${bgUrl}') center/cover no-repeat`
+      : bg;
+    b.style.color = fg; t.style.color = acc;
+    const align = d.text_align || 'center';
+    w.style.textAlign = align;
+    t.style.textAlign = align;
+    c.style.textAlign = align;
+    c.style.fontFamily = fonts[d.font_family] || fonts.serif;
+    c.style.fontWeight = weights[d.font_weight] || '400';
+    c.style.lineHeight = ((d.line_spacing_pct || 135) / 100).toFixed(2);
+
+    const page = (d.slide.pages && d.slide.pages[d.slide.current_page]) || '';
+    logoWrap.style.display = 'none';
+    const sk = (d.slide.source_kind || '').toUpperCase();
+    const isHymn = sk === 'HYMN' || sk === 'SERMON';
+    const isSermonSlide = sk === 'SERMON_SLIDE';
+    const isTitleSlide = (isHymn && d.slide.current_page === 0) || (isSermonSlide && !page.trim() && (d.slide.title || '').trim());
+
+    if (isTitleSlide) {
+      t.style.display = 'none';
+      c.className = 'body title-slide';
+      c.style.color = acc;
+      c.style.fontWeight = '700';
+      c.textContent = page.trim() ? page : (d.slide.title || '');
+      fitWrap(t, c, Math.round(vh * 0.05 * scale), Math.round(vh * 0.112 * scale));
+    } else if (isSermonSlide) {
+      const heading = (d.slide.title || '').trim();
+      if (heading) {
+        t.style.display = 'block';
+        t.textContent = heading;
+      } else {
+        t.style.display = 'none';
+      }
+      c.className = 'body';
+      c.style.color = fg;
+      c.textContent = page;
+      fitWrap(t, c, Math.round(vh * 0.052 * scale), Math.round(vh * 0.086 * scale));
+    } else if (isHymn) {
+      t.style.display = 'none';
+      c.className = 'body';
+      c.style.color = fg;
+      c.textContent = page;
+      fitWrap(t, c, Math.round(vh * 0.048 * scale), Math.round(vh * 0.092 * scale));
+    } else {
+      t.style.display = 'block';
+      t.textContent = d.slide.title + (d.slide.subtitle ? '  •  ' + d.slide.subtitle : '');
+      c.className = 'body';
+      c.style.color = fg;
+      c.textContent = page;
+      fitWrap(t, c, Math.round(vh * 0.048 * scale), Math.round(vh * 0.084 * scale));
+    }
+  } else {
+    b.classList.remove('blackout');
+    const hasBg = d.custom_bg_path && d.custom_bg_path.length > 0;
+    b.style.background = hasBg
+      ? `linear-gradient(rgba(6,9,14,0.52),rgba(6,9,14,0.62)), url('${bgUrl}') center/cover no-repeat`
+      : bg;
+    b.style.color = fg; t.style.color = acc;
+    t.style.display = 'block';
+    t.style.fontSize = Math.round(vh * 0.05) + 'px';
+    t.textContent = 'VESPER';
+    c.className = 'body';
+    c.style.color = fg;
+    c.style.fontSize = Math.round(vh * 0.04) + 'px';
+    c.textContent = 'Standby — Ready for projection';
+    logoWrap.style.display = 'none';
+  }
+}
+
+window.addEventListener('resize', () => { if (lastSnap) renderSnapshot(lastSnap); });
 
 async function poll(){
   if (!accessToken) {
@@ -166,101 +284,8 @@ async function poll(){
     if (!r.ok) return;
     hideGate();
     const d = await r.json();
-    const b = document.body;
-    const w = document.getElementById('wrap');
-    const t = document.getElementById('title');
-    const c = document.getElementById('body');
-    const badge = document.getElementById('badge');
-    const logoWrap = document.getElementById('logoWrap');
-    const [bg, fg, acc] = themes[d.theme_id] || themes.obsidian;
-    const bgUrl = `/api/bg?token=${encodeURIComponent(accessToken)}&t=${d.updated_at_ms || 0}`;
-    if(d.status === 'BLACKOUT'){
-      b.classList.add('blackout');
-      logoWrap.style.display = 'none';
-      badge.textContent = 'BLACKOUT';
-    } else if(d.status === 'LOGO'){
-      b.classList.remove('blackout');
-      const hasBg = d.custom_bg_path && d.custom_bg_path.length > 0;
-      if (hasBg) {
-        b.style.background = `linear-gradient(rgba(6,9,14,0.52),rgba(6,9,14,0.62)), url('${bgUrl}') center/cover no-repeat`;
-      } else {
-        b.style.background = bg;
-      }
-      b.style.color = fg; t.style.color = acc;
-      logoWrap.style.display = 'block';
-      w.style.textAlign = 'center';
-      t.style.display = 'block';
-      t.textContent = 'VESPER';
-      c.className = 'body';
-      c.style.textAlign = 'center';
-      c.style.fontFamily = fonts.sans;
-      c.style.fontWeight = '400';
-      c.style.lineHeight = '1.35';
-      c.style.fontSize = '26px';
-      c.textContent = 'WORSHIP  •  REHEARSE  •  PRESENT';
-      badge.textContent = 'LOGO';
-    } else if(d.status === 'LIVE' && d.slide){
-      b.classList.remove('blackout');
-      const hasBg = d.custom_bg_path && d.custom_bg_path.length > 0;
-      if (hasBg) {
-        b.style.background = `linear-gradient(rgba(6,9,14,0.52),rgba(6,9,14,0.62)), url('${bgUrl}') center/cover no-repeat`;
-      } else {
-        b.style.background = bg;
-      }
-      b.style.color = fg; t.style.color = acc;
-      const align = d.text_align || 'center';
-      w.style.textAlign = align;
-      c.style.textAlign = align;
-      c.style.fontFamily = fonts[d.font_family] || fonts.serif;
-      c.style.fontWeight = weights[d.font_weight] || '400';
-      c.style.lineHeight = ((d.line_spacing_pct || 135) / 100).toFixed(2);
-
-      const page = (d.slide.pages && d.slide.pages[d.slide.current_page]) || '';
-      logoWrap.style.display = 'none';
-      const sk = (d.slide.source_kind || '').toUpperCase();
-      const isHymn = sk === 'HYMN' || sk === 'SERMON';
-      const isTitleSlide = isHymn && d.slide.current_page === 0;
-
-      if (isTitleSlide) {
-        t.style.display = 'none';
-        c.className = 'body title-slide';
-        c.style.color = acc;
-        c.textContent = page;
-        fitBody(c, Math.round(56 * (d.scale_percent || 100) / 100));
-      } else if (isHymn) {
-        t.style.display = 'none';
-        c.className = 'body';
-        c.style.color = fg;
-        c.textContent = page;
-        fitBody(c, Math.round(46 * (d.scale_percent || 100) / 100));
-      } else {
-        t.style.display = 'block';
-        t.textContent = d.slide.title + (d.slide.subtitle ? '  •  ' + d.slide.subtitle : '');
-        c.className = 'body';
-        c.style.color = fg;
-        c.textContent = page;
-        fitBody(c, Math.round(42 * (d.scale_percent || 100) / 100));
-      }
-      const total = d.slide.pages ? d.slide.pages.length : 1;
-      badge.textContent = 'LIVE ' + (d.slide.current_page + 1) + '/' + total;
-    } else {
-      b.classList.remove('blackout');
-      const hasBg = d.custom_bg_path && d.custom_bg_path.length > 0;
-      if (hasBg) {
-        b.style.background = `linear-gradient(rgba(6,9,14,0.52),rgba(6,9,14,0.62)), url('${bgUrl}') center/cover no-repeat`;
-      } else {
-        b.style.background = bg;
-      }
-      b.style.color = fg; t.style.color = acc;
-      t.style.display = 'block';
-      t.textContent = 'VESPER';
-      c.className = 'body';
-      c.style.color = fg;
-      c.style.fontSize = '30px';
-      c.textContent = 'Standby — Ready for projection';
-      logoWrap.style.display = 'none';
-      badge.textContent = 'STANDBY';
-    }
+    lastSnap = d;
+    renderSnapshot(d);
   }catch(e){}
 }
 setInterval(poll, 300);
