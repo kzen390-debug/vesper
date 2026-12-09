@@ -1274,7 +1274,7 @@ fun ChoirSyncScreen(
                                     ) {
                                         Text("Connected Singers (${members.size})", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
                                         if (state.choirSession.pairingCode.isNotBlank()) {
-                                            val hostLanIp = remember(state.choirSession.isHostRunning, state.choirSession.pairingCode) {
+                                            val hostLanIp = remember(isHosting, state.choirSession.pairingCode) {
                                                 wifiOrHotspotLanIp()
                                             }
                                             val hasValidLanIp = isValidPrivateLanIp(hostLanIp)

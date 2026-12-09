@@ -2154,7 +2154,7 @@ private fun parseSermonBodyToSlides(body: String): List<SermonSlideDraft> {
     val blocks = if (clean.contains("\n===SLIDE===\n")) {
         clean.split("\n===SLIDE===\n")
     } else {
-        clean.split(Regex("\n\s*\n"))
+        clean.split(Regex("\n\\s*\n"))
     }
     val parsed = blocks.mapIndexedNotNull { idx, raw ->
         val block = raw.trim()
@@ -2278,7 +2278,7 @@ private fun ServiceOperatorTab(state: VesperUiState, onApply: (String) -> Unit) 
                         showNewSermonDialog = false
                         savedToast = false
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = StageChampagne, contentColor = StudioObsidian)
+                    colors = ButtonDefaults.buttonColors(containerColor = StageChampagne, contentColor = ObsidianCanvas)
                 ) { Text("Create", fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {

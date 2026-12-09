@@ -206,7 +206,7 @@ fun VesperQrScannerDialog(
                             Icon(
                                 if (torchOn) Icons.Default.FlashOn else Icons.Default.FlashOff,
                                 contentDescription = "Toggle Flashlight",
-                                tint = if (torchOn) ChampagneGold else TextPrimary
+                                tint = if (torchOn) StageChampagne else TextPrimary
                             )
                         }
                     }
