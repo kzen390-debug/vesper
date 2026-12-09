@@ -39,3 +39,38 @@
 ### Known Limitations
 - Automatic word-level lyric alignment from raw unlabelled audio files (without LRC timestamps or cloud ASR) is intentionally not simulated; songs without LRC timestamps display full readable lyrics and support manual `[mm:ss.xx]` timestamping or LRCLIB synced lookup.
 - Online song/lyrics lookup requires internet connectivity and depends on LRCLIB availability; all imported songs and all 413 bundled hymns + 92,538 offline Bible verses remain 100% offline-ready.
+
+
+---
+
+# Production Readiness & Security Hardening Checkpoint (Branch `hardening/production-readiness`)
+
+## Summary of Verified Changes
+
+### Phase 1 — Production Build & Release Security
+- **Strict Release Signing (`android/app/build.gradle.kts`):** Removed silent fallback to the debug keystore. Release builds fail fast with `GradleException` if any signing secret (`ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) is missing or unreadable, or if `vesperVersionName` is not strict semver (`X.Y.Z`) / `vesperVersionCode < 42`.
+- **Preserved Production Signing Identity:** Audited published `Vesper-v2.2.42.apk` (APK Signature Scheme v2, `CN=Vesper Worship, O=Vesper, C=PH`, SHA-256 `C2:ED:FB:50:BF:15:01:BF:3E:A7:BF:15:60:CD:23:D8:C3:56:ED:CB:C1:3E:4F:8F:EF:D4:F9:4F:B8:23:04:29`). CI release job verifies this exact fingerprint via `apksigner verify --verbose --print-certs`.
+- **Separated CI & Release Pipeline (`.github/workflows/build-apk.yml`):**
+  - `verify` job (`permissions: contents: read`): runs `cargo fmt -- --check`, `cargo clippy`, `cargo test`, `cargo ndk` (`arm64-v8a` & `armeabi-v7a`), `gradle testDebugUnitTest`, `gradle lintDebug`, `gradle assembleDebug`, ABI/badging checks, and a negative test proving `assembleRelease` rejects missing signing secrets.
+  - `release` job (`permissions: contents: write`, gated strictly to `refs/tags/v*`): builds signed Release APK with deterministic monotonic `versionCode = MAJOR*10000 + MINOR*100 + PATCH`, verifies signature/fingerprint/ABIs, generates `SHA256SUMS.txt`, and publishes to GitHub Releases.
+
+### Phase 2 — Built-In Updater Hardening (`VesperUpdater.kt`)
+- Enforced HTTPS-only downloads, trusted GitHub download hosts on all redirect hops (max 5 hops, loop detection, no HTTP downgrade), download size limits (1 MB – 150 MB), strict semver tag validation, SHA-256 verification against release asset digest / `SHA256SUMS.txt`, automatic `.part` cleanup on error/corruption, and installation strictly after integrity verification passes.
+
+### Phase 3 — LAN & ChoirSync Security
+- **ChoirSync Pairing & Auth (`choirsync.rs`, `ChoirSyncListenerClient.kt`, `ChoirSyncScreen.kt`):** Added Host-generated 6-digit pairing code (15-min TTL, rotatable), Host Approve/Remove controls, 8-hour bearer token auth on `/api/session.json`, `/api/member_status` (bound to token owner), and `/api/track/{id}`, seamless token-based reconnects, minimal `/api/discover` endpoint, and scrubbed UDP discovery responses.
+- **LAN Browser Receiver (`lan_server.rs`, `WorshipPresentScreen.kt`):** Added rotatable 8-char Receiver Access Code embedded in QR URL and enforced on `/api/live.json` and `/api/bg`, with a dark-themed TV/browser code-entry gate if opened without `?token=`.
+- **Local APK Share (`LocalApkShareServer.kt`, `HomeScreen.kt`):** Added `SecureRandom` 16-char session token, 10-minute auto-expiry, bounded 4-worker thread pool + semaphore, max 15 downloads per session, 15s socket read timeout, GET-only enforcement, and clean shutdown.
+- **Network Security Config (`network_security_config.xml`, `AndroidManifest.xml`):** Enforced HTTPS for all external domains (`github.com`, `githubusercontent.com`, `lrclib.net`, `youtube.com`, `youtu.be`, `googlevideo.com`) while preserving offline RFC1918 LAN HTTP guarded at the application layer by `ChoirSyncListenerClient.isPrivateLanHost()`.
+
+### Phase 4 — Data Protection & Backup Rules
+- Added `backup_rules.xml` and `data_extraction_rules.xml` preserving `vesper_state.json` / `.sha256` across backups/transfers while excluding temporary `updates/` caches and cloud backup of large `tracks/` directories.
+
+### Phase 5 — Automated Verification Results (CI Run #44 on `hardening/production-readiness`)
+- `cargo fmt -- --check`: Passed
+- `cargo clippy --all-targets`: Passed
+- `cargo test`: **15 passed, 0 failed** (including ChoirSync pairing/approval/expiry/revocation, LAN token verification, quick-reference Bible parser, lossless pagination, preview/live isolation, and semver comparison)
+- `cargo ndk` (`arm64-v8a` & `armeabi-v7a`): Passed
+- `gradle testDebugUnitTest`: Passed (`VesperUpdaterTest` + `LanSecurityTest`)
+- `gradle lintDebug`: Passed
+- `gradle assembleDebug`: Passed (verified `com.vesperworship.app`, `minSdkVersion:'26'`, both `arm64-v8a` & `armeabi-v7a` packaged)

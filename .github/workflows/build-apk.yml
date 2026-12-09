@@ -98,7 +98,7 @@ jobs:
           BADGING=$("$AAPT2" dump badging "$APK")
           echo "$BADGING" | head -n 5
           echo "$BADGING" | grep -q "name='com.vesperworship.app'"
-          echo "$BADGING" | grep -q "sdkVersion:'26'"
+          echo "$BADGING" | grep -Eq "(minSdkVersion|sdkVersion):'26'"
 
       - name: Verify release build rejects missing signing config
         working-directory: android
@@ -233,7 +233,7 @@ jobs:
           echo "$BADGING" | head -n 5
           echo "$BADGING" | grep -q "name='com.vesperworship.app'"
           echo "$BADGING" | grep -q "versionName='${{ steps.ver.outputs.version_name }}'"
-          echo "$BADGING" | grep -q "sdkVersion:'26'"
+          echo "$BADGING" | grep -Eq "(minSdkVersion|sdkVersion):'26'"
 
       - name: Prepare release artifacts & SHA-256 checksums
         run: |
