@@ -35,7 +35,7 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
 
     private fun applyBackground(bgColor: Int, customBgPath: String, blackout: Boolean) {
         if (blackout) {
-            applyBackground(Color.BLACK, customBgPath, blackout = true)
+            root.setBackgroundColor(Color.BLACK)
             return
         }
         if (customBgPath.isNotBlank()) {
@@ -44,7 +44,13 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
                 cachedBgDrawable = runCatching {
                     val f = File(customBgPath)
                     if (!f.exists()) null else {
-                        val bmp = BitmapFactory.decodeFile(f.absolutePath)
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeFile(f.absolutePath, bounds)
+                        var sample = 1
+                        val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                        while (maxDim / sample > 1920) sample *= 2
+                        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                        val bmp = BitmapFactory.decodeFile(f.absolutePath, opts)
                         if (bmp != null) {
                             LayerDrawable(arrayOf(BitmapDrawable(context.resources, bmp), ColorDrawable(Color.parseColor("#8806090E"))))
                         } else null
@@ -56,6 +62,9 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
                 root.background = d
                 return
             }
+        } else if (cachedBgPath.isNotEmpty() || cachedBgDrawable != null) {
+            cachedBgPath = ""
+            cachedBgDrawable = null
         }
         root.setBackgroundColor(bgColor)
     }

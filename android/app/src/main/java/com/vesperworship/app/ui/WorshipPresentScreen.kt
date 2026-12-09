@@ -42,6 +42,8 @@ import com.vesperworship.app.choirsync.OnlineSongsClient
 import com.vesperworship.app.choirsync.VesperAudioManager
 import java.io.File
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -1050,7 +1052,7 @@ private fun OrganizedBibleBrowser(
 
     val effectiveQuery = when {
         query.isNotBlank() -> query
-        activeBook != null -> "${activeBook!!.displayName(translation)} $activeChapter"
+        activeBook != null -> activeBook?.let { "${it.displayName(translation)} $activeChapter" }.orEmpty()
         else -> ""
     }
 
@@ -1177,10 +1179,12 @@ private fun OrganizedBibleBrowser(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.weight(1f)
                     ) {
+                        val currentPreview = state.preview
+                        val currentBook = activeBook
                         val summaryLabel = when {
                             hasSelection -> "${selectedVerses.size} selected"
-                            hasPreview -> "Preview: ${state.preview!!.title}"
-                            inChapterView -> "${activeBook!!.displayName(translation)} $activeChapter"
+                            hasPreview && currentPreview != null -> "Preview: ${currentPreview.title}"
+                            inChapterView && currentBook != null -> "${currentBook.displayName(translation)} $activeChapter"
                             else -> "Scripture Controls"
                         }
                         Text(
@@ -1240,8 +1244,9 @@ private fun OrganizedBibleBrowser(
                                 )
                             }
                         }
-                        if (inChapterView) {
-                            val book = activeBook!!
+                        val chapterBook = if (inChapterView) activeBook else null
+                        if (chapterBook != null) {
+                            val book = chapterBook
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1396,8 +1401,9 @@ private fun OrganizedBibleBrowser(
             }
         } else {
             // MODE 2: Active Chapter View (with Collapsible Chapter & Verse Jump Pickers) OR Search Results
-            if (query.isBlank() && activeBook != null) {
-                val book = activeBook!!
+            val currentActiveBook = if (query.isBlank()) activeBook else null
+            if (currentActiveBook != null) {
+                val book = currentActiveBook
 
 
                 // Collapsible Chapter Grid
@@ -1859,10 +1865,11 @@ private fun SongsOperatorTab(state: VesperUiState, onApply: (String) -> Unit, is
                     }
                 }
                 onlineError != null -> {
+                    val errText = onlineError.orEmpty()
                     Surface(shape = RoundedCornerShape(14.dp), color = StageSmokedCard, border = BorderStroke(1.dp, StandbyAmber.copy(alpha = 0.4f)), modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Online search unavailable", color = StandbyAmber, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
-                            Text(onlineError!!, color = TextSecondary, fontSize = 12.sp)
+                            Text(errText, color = TextSecondary, fontSize = 12.sp)
                             OutlinedButton(onClick = { runOnlineSearch() }) { Text("Retry", fontSize = 12.sp) }
                         }
                     }
@@ -2142,18 +2149,26 @@ private fun ServiceOperatorTab(state: VesperUiState, onApply: (String) -> Unit) 
 @Composable
 private fun ThemesOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val bgPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
-            runCatching {
-                val dest = File(context.filesDir, "custom_stage_bg_${System.currentTimeMillis()}.jpg")
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    dest.outputStream().use { output -> input.copyTo(output) }
+            scope.launch {
+                val savedPath = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val dest = File(context.filesDir, "custom_stage_bg_${System.currentTimeMillis()}.jpg")
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            dest.outputStream().use { output -> input.copyTo(output) }
+                        }
+                        if (dest.exists() && dest.length() > 0L) {
+                            context.filesDir.listFiles { f ->
+                                f.name.startsWith("custom_stage_bg_") && f.name != dest.name
+                            }?.forEach { runCatching { it.delete() } }
+                            dest.absolutePath
+                        } else null
+                    }.getOrNull()
                 }
-                if (dest.exists() && dest.length() > 0L) {
-                    context.filesDir.listFiles { f ->
-                        f.name.startsWith("custom_stage_bg_") && f.name != dest.name
-                    }?.forEach { runCatching { it.delete() } }
-                    onApply(VesperNative.setCustomBgPath(dest.absolutePath))
+                if (savedPath != null) {
+                    onApply(VesperNative.setCustomBgPath(savedPath))
                 }
             }
         }
@@ -2263,7 +2278,13 @@ private fun ThemesOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
             val selected = state.themeId == theme.id
             TactileGlassCard(
                 onClick = {
-                    if (state.customBgPath.isNotBlank()) onApply(VesperNative.setCustomBgPath(""))
+                    if (state.customBgPath.isNotBlank()) {
+                        scope.launch(Dispatchers.IO) {
+                            context.filesDir.listFiles { f -> f.name.startsWith("custom_stage_bg_") }
+                                ?.forEach { runCatching { it.delete() } }
+                        }
+                        onApply(VesperNative.setCustomBgPath(""))
+                    }
                     onApply(VesperNative.setTheme(theme.id))
                 },
                 shape = RoundedCornerShape(16.dp),

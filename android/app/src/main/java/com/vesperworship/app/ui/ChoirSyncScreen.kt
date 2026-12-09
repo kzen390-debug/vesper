@@ -2042,8 +2042,8 @@ fun ChoirSyncScreen(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        if (dlProgress != null) {
-                            LinearProgressIndicator(progress = { dlProgress!! }, color = ChoirCobalt, modifier = Modifier.fillMaxWidth())
+                        dlProgress?.let { prog ->
+                            LinearProgressIndicator(progress = { prog }, color = ChoirCobalt, modifier = Modifier.fillMaxWidth())
                         }
                         dlError?.let { Text(it, color = LiveRed, fontSize = 12.sp) }
                     }

@@ -505,7 +505,8 @@ fun VesperHomeScreen(
             body = "BUG FIXES\n" +
                 "• Fixed a Worship Present slider bug where dragging Line Spacing could revert Font Family, Weight, or Alignment settings, and improved edge-to-edge circular slider touch accuracy.\n" +
                 "• Fixed Android system Back button bypassing exit confirmation in ChoirSync and Worship Present, and guaranteed audio stops cleanly on exit.\n" +
-                "• Fixed custom stage background memory usage and leftover image cleanup when changing or clearing Worship Present backgrounds.\n" +
+                "• Fixed a critical HDMI Projector Blackout crash (infinite recursion) and added high-res background downsampling + off-main-thread image copying in Worship Present.\n" +
+                "• Eliminated unsafe null force-unwraps across Worship Present, ChoirSync, and Offline Share dialogs.\n" +
                 "• Fixed ChoirSync multi-device stuttering, Host exit stop sync, and Interactive Tutorial bottom button clipping.\n\n" +
                 "IMPROVEMENTS\n" +
                 "• Upgraded the GCash Donation QR code to a crisp high-DPI 1024×1024 graphic for faster, cleaner scanning.\n" +
@@ -1234,10 +1235,11 @@ private fun OfflineShareQrDialog(
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text("Share Vesper Offline", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                val activeSession = sessionInfo
                 Text(
-                    if (sessionInfo != null) {
-                        val minsLeft = ((sessionInfo!!.expiresAtMs - System.currentTimeMillis()) / 60_000L).coerceAtLeast(1L)
-                        "Live on ${sessionInfo!!.lanIp}:${sessionInfo!!.port} • ~${minsLeft}m left • ${sessionInfo!!.downloadsServed}/${sessionInfo!!.maxDownloads} downloads"
+                    if (activeSession != null) {
+                        val minsLeft = ((activeSession.expiresAtMs - System.currentTimeMillis()) / 60_000L).coerceAtLeast(1L)
+                        "Live on ${activeSession.lanIp}:${activeSession.port} • ~${minsLeft}m left • ${activeSession.downloadsServed}/${activeSession.maxDownloads} downloads"
                     } else {
                         "Local Wi-Fi / Hotspot • Temporary 10-Min Token"
                     },
