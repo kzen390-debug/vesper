@@ -169,7 +169,9 @@ fn decode_tsv_gz(tr: &str, bytes: &[u8], out: &mut Vec<ScriptureVerse>) {
         let Some(ch_s) = parts.next() else { continue };
         let Some(vs_s) = parts.next() else { continue };
         let Some(body) = parts.next() else { continue };
-        let Ok(ch) = ch_s.parse::<u32>() else { continue };
+        let Ok(ch) = ch_s.parse::<u32>() else {
+            continue;
+        };
         out.push(ScriptureVerse {
             id: format!("{}-{}", tr_lower, idx),
             translation: tr.to_string(),
@@ -202,7 +204,9 @@ fn matches_book(book_lower: &str, query: &str) -> bool {
     // Cross-language matching for common English -> Tagalog / Hiligaynon searches
     match query {
         "psalm" | "psalms" => book_lower.contains("awit") || book_lower.contains("salmo"),
-        "proverb" | "proverbs" => book_lower.contains("kawikaan") || book_lower.contains("hulubaton"),
+        "proverb" | "proverbs" => {
+            book_lower.contains("kawikaan") || book_lower.contains("hulubaton")
+        }
         "john" => book_lower == "juan",
         "1 john" => book_lower == "1 juan",
         "2 john" => book_lower == "2 juan",
@@ -219,11 +223,19 @@ fn matches_book(book_lower: &str, query: &str) -> bool {
     }
 }
 
-pub fn search_verses(verses: &[ScriptureVerse], query: &str, translation: &str) -> Vec<ScriptureVerse> {
+pub fn search_verses(
+    verses: &[ScriptureVerse],
+    query: &str,
+    translation: &str,
+) -> Vec<ScriptureVerse> {
     let q = query.trim().to_lowercase();
     let tr_raw = translation.trim().to_uppercase();
     // TAB maps cleanly to TAG (Tagalog Ang Dating Biblia 1905)
-    let tr = if tr_raw == "TAB" { "TAG".to_string() } else { tr_raw };
+    let tr = if tr_raw == "TAB" {
+        "TAG".to_string()
+    } else {
+        tr_raw
+    };
     let filter_tr = !tr.is_empty() && tr != "ALL";
 
     // When query is empty, return popular starter worship verses so the tab opens instantaneously
@@ -257,7 +269,10 @@ pub fn search_verses(verses: &[ScriptureVerse], query: &str, translation: &str) 
                 continue;
             }
             if let Some(vn) = parse_verse_number(&v.verse) {
-                if featured.iter().any(|(b, c, n)| v.book == *b && v.chapter == *c && vn == *n) {
+                if featured
+                    .iter()
+                    .any(|(b, c, n)| v.book == *b && v.chapter == *c && vn == *n)
+                {
                     starter.push(v.clone());
                 }
             }
@@ -308,21 +323,30 @@ pub fn paginate_text(text: &str, scale_percent: u32) -> Vec<String> {
     for para in trimmed.split("\n\n") {
         let mut current = String::new();
         for word in para.split_whitespace() {
-            let candidate_len = if current.is_empty() { word.len() } else { current.len() + 1 + word.len() };
+            let candidate_len = if current.is_empty() {
+                word.len()
+            } else {
+                current.len() + 1 + word.len()
+            };
             if candidate_len > max_chars && !current.is_empty() {
                 pages.push(current);
                 current = word.to_string();
             } else {
-                if !current.is_empty() { current.push(' '); }
+                if !current.is_empty() {
+                    current.push(' ');
+                }
                 current.push_str(word);
             }
         }
-        if !current.is_empty() { pages.push(current); }
+        if !current.is_empty() {
+            pages.push(current);
+        }
     }
-    if pages.is_empty() { pages.push(trimmed.to_string()); }
+    if pages.is_empty() {
+        pages.push(trimmed.to_string());
+    }
     pages
 }
-
 
 pub fn builtin_hymns() -> Vec<(String, String, String, String)> {
     let mut decoder = GzDecoder::new(HYMNS_GZ);
@@ -336,7 +360,9 @@ pub fn builtin_hymns() -> Vec<(String, String, String, String)> {
         let Some(id) = parts.next() else { continue };
         let Some(title) = parts.next() else { continue };
         let Some(author) = parts.next() else { continue };
-        let Some(body_esc) = parts.next() else { continue };
+        let Some(body_esc) = parts.next() else {
+            continue;
+        };
         let body = clean_hymn_body(&body_esc.replace("\\n", "\n"));
         if !title.is_empty() && !body.is_empty() {
             out.push((id.to_string(), title.to_string(), author.to_string(), body));
@@ -345,14 +371,14 @@ pub fn builtin_hymns() -> Vec<(String, String, String, String)> {
     out
 }
 
-
-
 fn is_standalone_verse_marker(line: &str) -> bool {
     let t = line.trim();
     if t.is_empty() {
         return false;
     }
-    let stripped = t.trim_end_matches(|c: char| c == '.' || c == ')' || c == ':').trim();
+    let stripped = t
+        .trim_end_matches(|c: char| c == '.' || c == ')' || c == ':')
+        .trim();
     if !stripped.is_empty() && stripped.len() <= 3 && stripped.chars().all(|c| c.is_ascii_digit()) {
         return true;
     }
@@ -378,7 +404,10 @@ fn strip_leading_verse_number(line: &str) -> &str {
     // Pattern: "[12] text" or "(12) text"
     if (bytes[0] == b'[' || bytes[0] == b'(') && bytes.len() > 3 {
         let close = if bytes[0] == b'[' { b']' } else { b')' };
-        if let Some(pos) = bytes[1..bytes.len().min(5)].iter().position(|&c| c == close) {
+        if let Some(pos) = bytes[1..bytes.len().min(5)]
+            .iter()
+            .position(|&c| c == close)
+        {
             let num_part = &t[1..1 + pos];
             if !num_part.is_empty() && num_part.chars().all(|c| c.is_ascii_digit()) {
                 return t[2 + pos..].trim_start();
@@ -392,7 +421,11 @@ fn strip_leading_verse_number(line: &str) -> &str {
     }
     if d > 0 && d < bytes.len() {
         let rest = &t[d..];
-        if let Some(after) = rest.strip_prefix('.').or_else(|| rest.strip_prefix(')')).or_else(|| rest.strip_prefix(':')) {
+        if let Some(after) = rest
+            .strip_prefix('.')
+            .or_else(|| rest.strip_prefix(')'))
+            .or_else(|| rest.strip_prefix(':'))
+        {
             let trimmed = after.trim_start();
             if !trimmed.is_empty() {
                 return trimmed;
@@ -429,7 +462,13 @@ pub fn clean_hymn_body(raw: &str) -> String {
 /// Builds clean presentation slides:
 /// - For HYMN (songs): Slide 1 is ALWAYS a dedicated Title Slide; Slide 2+ are lyrics-only stanzas.
 /// - For SCRIPTURE: Keeps multiple selected verses together on one slide unless exceeding safe readable capacity.
-pub fn paginate_slide(title: &str, subtitle: &str, body: &str, source_kind: &str, scale_percent: u32) -> Vec<String> {
+pub fn paginate_slide(
+    title: &str,
+    subtitle: &str,
+    body: &str,
+    source_kind: &str,
+    scale_percent: u32,
+) -> Vec<String> {
     let kind = source_kind.trim().to_uppercase();
     let clamped = scale_percent.clamp(70, 160);
 
@@ -442,31 +481,48 @@ pub fn paginate_slide(title: &str, subtitle: &str, body: &str, source_kind: &str
         } else {
             pages.push(clean_title.to_string());
         }
-        let max_chars: usize = ((240.0 * (100.0 / clamped as f64)).round() as usize).clamp(110, 340);
-        let cleaned = if kind == "HYMN" { clean_hymn_body(body) } else { body.replace("\r\n", "\n") };
+        let max_chars: usize =
+            ((240.0 * (100.0 / clamped as f64)).round() as usize).clamp(110, 340);
+        let cleaned = if kind == "HYMN" {
+            clean_hymn_body(body)
+        } else {
+            body.replace("\r\n", "\n")
+        };
         let trimmed = cleaned.trim();
         if !trimmed.is_empty() {
             for stanza in trimmed.split("\n\n") {
                 let st = stanza.trim();
-                if st.is_empty() { continue; }
-                let lines: Vec<&str> = st.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+                if st.is_empty() {
+                    continue;
+                }
+                let lines: Vec<&str> = st
+                    .lines()
+                    .map(|l| l.trim())
+                    .filter(|l| !l.is_empty())
+                    .collect();
                 if st.len() <= max_chars && lines.len() <= 5 {
                     pages.push(lines.join("\n"));
                 } else {
                     let mut cur = String::new();
                     let mut cur_lines = 0usize;
                     for ln in lines {
-                        if !cur.is_empty() && (cur.len() + 1 + ln.len() > max_chars || cur_lines >= 4) {
+                        if !cur.is_empty()
+                            && (cur.len() + 1 + ln.len() > max_chars || cur_lines >= 4)
+                        {
                             pages.push(cur);
                             cur = ln.to_string();
                             cur_lines = 1;
                         } else {
-                            if !cur.is_empty() { cur.push('\n'); }
+                            if !cur.is_empty() {
+                                cur.push('\n');
+                            }
                             cur.push_str(ln);
                             cur_lines += 1;
                         }
                     }
-                    if !cur.is_empty() { pages.push(cur); }
+                    if !cur.is_empty() {
+                        pages.push(cur);
+                    }
                 }
             }
         }
@@ -487,29 +543,43 @@ pub fn paginate_slide(title: &str, subtitle: &str, body: &str, source_kind: &str
     let mut current = String::new();
     for block in trimmed.split('\n') {
         let b = block.trim();
-        if b.is_empty() { continue; }
+        if b.is_empty() {
+            continue;
+        }
         if !current.is_empty() && current.len() + 1 + b.len() > max_chars {
             pages.push(current);
             current = String::new();
         }
         if b.len() <= max_chars {
-            if !current.is_empty() { current.push('\n'); }
+            if !current.is_empty() {
+                current.push('\n');
+            }
             current.push_str(b);
         } else {
             for word in b.split_whitespace() {
-                let cand = if current.is_empty() { word.len() } else { current.len() + 1 + word.len() };
+                let cand = if current.is_empty() {
+                    word.len()
+                } else {
+                    current.len() + 1 + word.len()
+                };
                 if cand > max_chars && !current.is_empty() {
                     pages.push(current);
                     current = word.to_string();
                 } else {
-                    if !current.is_empty() { current.push(' '); }
+                    if !current.is_empty() {
+                        current.push(' ');
+                    }
                     current.push_str(word);
                 }
             }
         }
     }
-    if !current.is_empty() { pages.push(current); }
-    if pages.is_empty() { pages.push(trimmed.to_string()); }
+    if !current.is_empty() {
+        pages.push(current);
+    }
+    if pages.is_empty() {
+        pages.push(trimmed.to_string());
+    }
     pages
 }
 
@@ -520,11 +590,19 @@ mod tests {
     #[test]
     fn verifies_complete_66_book_offline_bibles_and_hymns() {
         let verses = builtin_verses();
-        assert!(verses.len() > 90_000, "Expected >90k verses, got {}", verses.len());
+        assert!(
+            verses.len() > 90_000,
+            "Expected >90k verses, got {}",
+            verses.len()
+        );
         let ps119 = search_verses(&verses, "Psalms 119", "KJV");
         assert_eq!(ps119.len(), 176, "Psalm 119 must return all 176 verses");
         let hymns = builtin_hymns();
-        assert!(hymns.len() >= 400, "Expected >=400 offline hymns, got {}", hymns.len());
+        assert!(
+            hymns.len() >= 400,
+            "Expected >=400 offline hymns, got {}",
+            hymns.len()
+        );
     }
 
     #[test]
@@ -539,7 +617,11 @@ mod tests {
     fn multi_verse_scripture_stays_together_on_one_slide() {
         let body = "16 For God so loved the world, that he gave his only begotten Son.\n17 For God sent not his Son into the world to condemn the world.";
         let pages = paginate_slide("John 3:16–17", "KJV", body, "SCRIPTURE", 100);
-        assert_eq!(pages.len(), 1, "Two short verses must display together on one slide");
+        assert_eq!(
+            pages.len(),
+            1,
+            "Two short verses must display together on one slide"
+        );
         assert!(pages[0].contains("16 For God") && pages[0].contains("17 For God"));
     }
 

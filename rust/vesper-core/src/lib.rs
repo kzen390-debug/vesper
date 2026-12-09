@@ -41,8 +41,18 @@ mod tests {
     #[test]
     fn test_preview_logo_blackout_isolation() {
         let mut eng = VesperEngine::new(None);
-        eng.publish_direct("John 3:16".into(), "KJV".into(), "For God so loved the world".into(), "SCRIPTURE".into());
-        eng.set_preview("Psalm 23:1".into(), "KJV".into(), "The LORD is my shepherd".into(), "SCRIPTURE".into());
+        eng.publish_direct(
+            "John 3:16".into(),
+            "KJV".into(),
+            "For God so loved the world".into(),
+            "SCRIPTURE".into(),
+        );
+        eng.set_preview(
+            "Psalm 23:1".into(),
+            "KJV".into(),
+            "The LORD is my shepherd".into(),
+            "SCRIPTURE".into(),
+        );
         assert_eq!(eng.live_snapshot().slide.unwrap().title, "John 3:16");
 
         eng.set_output_mode("LOGO");
@@ -57,9 +67,27 @@ mod tests {
     #[test]
     fn test_choirsync_songs_and_vocal_parts() {
         let mut eng = VesperEngine::new(None);
-        let sid = eng.upsert_choir_song("".into(), "How Great Thou Art".into(), "Bb Major".into(), 76, "https://youtu.be/example".into());
-        eng.add_choir_track(&sid, "Tenor".into(), "Tenor Practice.mp3".into(), "/data/tenor.mp3".into(), "https://example.com/tenor.mp3".into());
-        eng.add_choir_track(&sid, "Bass".into(), "Bass Practice.mp3".into(), "/data/bass.mp3".into(), "".into());
+        let sid = eng.upsert_choir_song(
+            "".into(),
+            "How Great Thou Art".into(),
+            "Bb Major".into(),
+            76,
+            "https://youtu.be/example".into(),
+        );
+        eng.add_choir_track(
+            &sid,
+            "Tenor".into(),
+            "Tenor Practice.mp3".into(),
+            "/data/tenor.mp3".into(),
+            "https://example.com/tenor.mp3".into(),
+        );
+        eng.add_choir_track(
+            &sid,
+            "Bass".into(),
+            "Bass Practice.mp3".into(),
+            "/data/bass.mp3".into(),
+            "".into(),
+        );
 
         let st = eng.ui_state();
         let song = st.choir_songs.iter().find(|s| s.id == sid).unwrap();
@@ -152,8 +180,12 @@ mod tests {
 
         // Expired token rejected
         assert_eq!(
-            authorize_member(&sess, &reconnected.token, now + 4000 + MEMBER_TOKEN_TTL_MS + 1)
-                .unwrap_err(),
+            authorize_member(
+                &sess,
+                &reconnected.token,
+                now + 4000 + MEMBER_TOKEN_TTL_MS + 1
+            )
+            .unwrap_err(),
             AuthError::Unauthorized
         );
 

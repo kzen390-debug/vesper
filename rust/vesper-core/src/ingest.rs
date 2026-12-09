@@ -13,7 +13,8 @@ use tokio::fs::{self, OpenOptions};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 
-pub const VESPER_USER_AGENT: &str = "Vesper/2.2 (ChoirSync Audio Ingest; +https://github.com/kzen390-debug/vesper)";
+pub const VESPER_USER_AGENT: &str =
+    "Vesper/2.2 (ChoirSync Audio Ingest; +https://github.com/kzen390-debug/vesper)";
 const CACHE_TTL_SECS: u64 = 30 * 60;
 const MAX_AUDIO_BITRATE_BPS: u64 = 160_000;
 
@@ -53,10 +54,18 @@ impl fmt::Display for IngestError {
         match self {
             IngestError::BadUrl(m) => write!(f, "Invalid URL: {}", m),
             IngestError::Unavailable(m) => write!(f, "Audio unavailable: {}", m),
-            IngestError::AgeRestricted(m) => write!(f, "Age-restricted content cannot be imported: {}", m),
-            IngestError::Live(m) => write!(f, "Live streams cannot be imported as rehearsal tracks: {}", m),
+            IngestError::AgeRestricted(m) => {
+                write!(f, "Age-restricted content cannot be imported: {}", m)
+            }
+            IngestError::Live(m) => write!(
+                f,
+                "Live streams cannot be imported as rehearsal tracks: {}",
+                m
+            ),
             IngestError::NoAudioStream(m) => write!(f, "No compatible audio stream found: {}", m),
-            IngestError::ExtractorOutdated(m) => write!(f, "YouTube extractor needs update or fallback: {}", m),
+            IngestError::ExtractorOutdated(m) => {
+                write!(f, "YouTube extractor needs update or fallback: {}", m)
+            }
             IngestError::Network(m) => write!(f, "Network error: {}", m),
             IngestError::Cancelled => write!(f, "Import cancelled"),
             IngestError::Io(m) => write!(f, "Storage error: {}", m),
@@ -104,11 +113,16 @@ pub fn normalize_youtube_id(raw: &str) -> Result<String, IngestError> {
     let host = parsed.host_str().unwrap_or("").to_lowercase();
 
     if host == "youtu.be" || host.ends_with(".youtu.be") {
-        let seg = parsed.path_segments().and_then(|mut p| p.next()).unwrap_or("");
+        let seg = parsed
+            .path_segments()
+            .and_then(|mut p| p.next())
+            .unwrap_or("");
         if is_valid_yt_id(seg) {
             return Ok(seg.to_string());
         }
-        return Err(IngestError::BadUrl("Missing video ID in youtu.be link".into()));
+        return Err(IngestError::BadUrl(
+            "Missing video ID in youtu.be link".into(),
+        ));
     }
 
     if host.contains("youtube.com") || host.contains("youtube-nocookie.com") {
@@ -117,18 +131,29 @@ pub fn normalize_youtube_id(raw: &str) -> Result<String, IngestError> {
                 return Ok(v.to_string());
             }
         }
-        let segs: Vec<&str> = parsed.path_segments().map(|p| p.collect()).unwrap_or_default();
-        if segs.len() >= 2 && (segs[0] == "shorts" || segs[0] == "embed" || segs[0] == "live") && is_valid_yt_id(segs[1]) {
+        let segs: Vec<&str> = parsed
+            .path_segments()
+            .map(|p| p.collect())
+            .unwrap_or_default();
+        if segs.len() >= 2
+            && (segs[0] == "shorts" || segs[0] == "embed" || segs[0] == "live")
+            && is_valid_yt_id(segs[1])
+        {
             return Ok(segs[1].to_string());
         }
-        return Err(IngestError::BadUrl("Could not find a valid YouTube video ID".into()));
+        return Err(IngestError::BadUrl(
+            "Could not find a valid YouTube video ID".into(),
+        ));
     }
 
     Err(IngestError::BadUrl(format!("Not a YouTube host: {}", host)))
 }
 
 fn is_valid_yt_id(id: &str) -> bool {
-    id.len() == 11 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    id.len() == 11
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 fn build_http_client(timeout_secs: u64) -> Result<reqwest::Client, IngestError> {
@@ -178,9 +203,15 @@ impl Resolver for RustyYtdlResolver {
                 IngestError::Live(msg)
             } else if lower.contains("age") || lower.contains("sign in") {
                 IngestError::AgeRestricted(msg)
-            } else if lower.contains("unavailable") || lower.contains("private") || lower.contains("removed") {
+            } else if lower.contains("unavailable")
+                || lower.contains("private")
+                || lower.contains("removed")
+            {
                 IngestError::Unavailable(msg)
-            } else if lower.contains("cipher") || lower.contains("signature") || lower.contains("player") {
+            } else if lower.contains("cipher")
+                || lower.contains("signature")
+                || lower.contains("player")
+            {
                 IngestError::ExtractorOutdated(msg)
             } else if lower.contains("builder") {
                 IngestError::Network(format!("{} ({:?})", msg, e))
@@ -190,7 +221,9 @@ impl Resolver for RustyYtdlResolver {
         })?;
 
         if info.video_details.is_live_content {
-            return Err(IngestError::Live("Cannot import active YouTube livestreams".into()));
+            return Err(IngestError::Live(
+                "Cannot import active YouTube livestreams".into(),
+            ));
         }
 
         // Only accept formats with a direct http(s) stream URL (skip empty/undeciphered entries).
@@ -219,7 +252,13 @@ impl Resolver for RustyYtdlResolver {
         let chosen = audio_only_under_160
             .into_iter()
             .last()
-            .or_else(|| valid_formats.iter().copied().filter(|f| !f.has_video).max_by_key(|f| f.bitrate))
+            .or_else(|| {
+                valid_formats
+                    .iter()
+                    .copied()
+                    .filter(|f| !f.has_video)
+                    .max_by_key(|f| f.bitrate)
+            })
             .or_else(|| valid_formats.iter().copied().min_by_key(|f| f.bitrate))
             .ok_or_else(|| IngestError::NoAudioStream("No audio formats returned".into()))?;
 
@@ -229,7 +268,10 @@ impl Resolver for RustyYtdlResolver {
             .parse::<u64>()
             .map(|s| s * 1000)
             .unwrap_or(0);
-        let size = chosen.content_length.as_deref().and_then(|s| s.parse::<u64>().ok());
+        let size = chosen
+            .content_length
+            .as_deref()
+            .and_then(|s| s.parse::<u64>().ok());
 
         Ok(Resolved {
             audio_url: chosen.url.clone(),
@@ -353,9 +395,18 @@ impl Resolver for InnertubeResolver {
         let p = &self.profile;
 
         let mut client_obj = serde_json::Map::new();
-        client_obj.insert("clientName".into(), serde_json::Value::String(p.client_name.into()));
-        client_obj.insert("clientVersion".into(), serde_json::Value::String(p.client_version.into()));
-        client_obj.insert("userAgent".into(), serde_json::Value::String(p.user_agent.into()));
+        client_obj.insert(
+            "clientName".into(),
+            serde_json::Value::String(p.client_name.into()),
+        );
+        client_obj.insert(
+            "clientVersion".into(),
+            serde_json::Value::String(p.client_version.into()),
+        );
+        client_obj.insert(
+            "userAgent".into(),
+            serde_json::Value::String(p.user_agent.into()),
+        );
         client_obj.insert("hl".into(), serde_json::Value::String("en".into()));
         client_obj.insert("gl".into(), serde_json::Value::String("US".into()));
         if let Some(v) = p.device_make {
@@ -371,7 +422,10 @@ impl Resolver for InnertubeResolver {
             client_obj.insert("osVersion".into(), serde_json::Value::String(v.into()));
         }
         if let Some(v) = p.android_sdk_version {
-            client_obj.insert("androidSdkVersion".into(), serde_json::Value::Number(v.into()));
+            client_obj.insert(
+                "androidSdkVersion".into(),
+                serde_json::Value::Number(v.into()),
+            );
         }
 
         let body = serde_json::json!({
@@ -417,23 +471,29 @@ impl Resolver for InnertubeResolver {
 
         if status != "OK" {
             let lower = reason.to_lowercase();
-            return Err(if status == "LIVE_STREAM_OFFLINE" || lower.contains("live") {
-                IngestError::Live(if reason.is_empty() { "Live stream".into() } else { reason })
-            } else if lower.contains("age") {
-                IngestError::AgeRestricted(reason)
-            } else if status == "LOGIN_REQUIRED" {
-                IngestError::ExtractorOutdated(if reason.is_empty() {
-                    format!("{} requested sign-in", p.name)
+            return Err(
+                if status == "LIVE_STREAM_OFFLINE" || lower.contains("live") {
+                    IngestError::Live(if reason.is_empty() {
+                        "Live stream".into()
+                    } else {
+                        reason
+                    })
+                } else if lower.contains("age") {
+                    IngestError::AgeRestricted(reason)
+                } else if status == "LOGIN_REQUIRED" {
+                    IngestError::ExtractorOutdated(if reason.is_empty() {
+                        format!("{} requested sign-in", p.name)
+                    } else {
+                        reason
+                    })
                 } else {
-                    reason
-                })
-            } else {
-                IngestError::Unavailable(if reason.is_empty() {
-                    format!("{} status: {}", p.name, status)
-                } else {
-                    reason
-                })
-            });
+                    IngestError::Unavailable(if reason.is_empty() {
+                        format!("{} status: {}", p.name, status)
+                    } else {
+                        reason
+                    })
+                },
+            );
         }
 
         if json
@@ -447,7 +507,9 @@ impl Resolver for InnertubeResolver {
                 .unwrap_or(0)
                 == 0
         {
-            return Err(IngestError::Live("Cannot import active YouTube livestreams".into()));
+            return Err(IngestError::Live(
+                "Cannot import active YouTube livestreams".into(),
+            ));
         }
 
         let title = json
@@ -473,20 +535,25 @@ impl Resolver for InnertubeResolver {
             .cloned()
             .unwrap_or_default();
 
-        let extract_fmt = |v: &serde_json::Value| -> Option<(String, String, u64, Option<u64>, bool)> {
-            let url = v.get("url").and_then(|u| u.as_str())?.trim().to_string();
-            if !has_valid_http_url(&url) {
-                return None;
-            }
-            let mime = v.get("mimeType").and_then(|m| m.as_str()).unwrap_or("").to_string();
-            let bitrate = v.get("bitrate").and_then(|b| b.as_u64()).unwrap_or(0);
-            let size = v
-                .get("contentLength")
-                .and_then(|c| c.as_str())
-                .and_then(|s| s.parse::<u64>().ok());
-            let is_audio_only = mime.to_lowercase().starts_with("audio/");
-            Some((url, mime, bitrate, size, is_audio_only))
-        };
+        let extract_fmt =
+            |v: &serde_json::Value| -> Option<(String, String, u64, Option<u64>, bool)> {
+                let url = v.get("url").and_then(|u| u.as_str())?.trim().to_string();
+                if !has_valid_http_url(&url) {
+                    return None;
+                }
+                let mime = v
+                    .get("mimeType")
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let bitrate = v.get("bitrate").and_then(|b| b.as_u64()).unwrap_or(0);
+                let size = v
+                    .get("contentLength")
+                    .and_then(|c| c.as_str())
+                    .and_then(|s| s.parse::<u64>().ok());
+                let is_audio_only = mime.to_lowercase().starts_with("audio/");
+                Some((url, mime, bitrate, size, is_audio_only))
+            };
 
         let audio_formats: Vec<_> = adaptive
             .iter()
@@ -499,15 +566,24 @@ impl Resolver for InnertubeResolver {
             .cloned()
             .filter(|(_, _, br, _, _)| *br <= MAX_AUDIO_BITRATE_BPS)
             .collect();
-        under_160.sort_by_key(|(_, mime, br, _, _)| (mime.to_lowercase().contains("audio/mp4"), *br));
+        under_160
+            .sort_by_key(|(_, mime, br, _, _)| (mime.to_lowercase().contains("audio/mp4"), *br));
 
         let chosen = under_160
             .into_iter()
             .last()
             .or_else(|| audio_formats.into_iter().max_by_key(|(_, _, br, _, _)| *br))
-            .or_else(|| muxed.iter().filter_map(extract_fmt).min_by_key(|(_, _, br, _, _)| *br))
+            .or_else(|| {
+                muxed
+                    .iter()
+                    .filter_map(extract_fmt)
+                    .min_by_key(|(_, _, br, _, _)| *br)
+            })
             .ok_or_else(|| {
-                IngestError::ExtractorOutdated(format!("{} returned no direct audio stream URL", p.name))
+                IngestError::ExtractorOutdated(format!(
+                    "{} returned no direct audio stream URL",
+                    p.name
+                ))
             })?;
 
         Ok(Resolved {
@@ -529,7 +605,10 @@ pub struct CobaltResolver {
 impl CobaltResolver {
     pub fn new(instance_url: String) -> Self {
         let client = build_http_client(20).unwrap_or_else(|_| reqwest::Client::new());
-        Self { instance_url, client }
+        Self {
+            instance_url,
+            client,
+        }
     }
 }
 
@@ -553,7 +632,9 @@ impl Resolver for CobaltResolver {
         let canonical = format!("https://www.youtube.com/watch?v={}", video_id);
         let endpoint = self.instance_url.trim();
         if endpoint.is_empty() {
-            return Err(IngestError::ExtractorOutdated("No Cobalt fallback instance configured".into()));
+            return Err(IngestError::ExtractorOutdated(
+                "No Cobalt fallback instance configured".into(),
+            ));
         }
 
         let resp = self
@@ -571,7 +652,10 @@ impl Resolver for CobaltResolver {
             .map_err(|e| IngestError::Network(format!("Cobalt request failed: {}", e)))?;
 
         if !resp.status().is_success() {
-            return Err(IngestError::ExtractorOutdated(format!("Cobalt HTTP {}", resp.status())));
+            return Err(IngestError::ExtractorOutdated(format!(
+                "Cobalt HTTP {}",
+                resp.status()
+            )));
         }
 
         let parsed: CobaltResp = resp
@@ -590,15 +674,16 @@ impl Resolver for CobaltResolver {
             });
         }
 
-        let audio_url = parsed
-            .url
-            .filter(|u| !u.trim().is_empty())
-            .ok_or_else(|| IngestError::NoAudioStream("Cobalt response missing stream URL".into()))?;
+        let audio_url = parsed.url.filter(|u| !u.trim().is_empty()).ok_or_else(|| {
+            IngestError::NoAudioStream("Cobalt response missing stream URL".into())
+        })?;
 
         Ok(Resolved {
             audio_url,
             mime: "audio/mpeg".into(),
-            title: parsed.filename.unwrap_or_else(|| format!("YouTube {}", video_id)),
+            title: parsed
+                .filename
+                .unwrap_or_else(|| format!("YouTube {}", video_id)),
             duration_ms: 0,
             size: None,
             download_user_agent: None,
@@ -711,11 +796,15 @@ fn ext_for_mime(mime: &str, url: &str) -> &'static str {
 
 fn validate_audio_bytes(prefix: &[u8]) -> Result<(), IngestError> {
     if prefix.len() < 12 {
-        return Err(IngestError::Decode("Downloaded file is too small to be valid audio".into()));
+        return Err(IngestError::Decode(
+            "Downloaded file is too small to be valid audio".into(),
+        ));
     }
     let head = String::from_utf8_lossy(&prefix[..prefix.len().min(64)]).to_lowercase();
     if head.contains("<html") || head.contains("<!doctype") {
-        return Err(IngestError::Decode("Received HTML page instead of audio stream".into()));
+        return Err(IngestError::Decode(
+            "Received HTML page instead of audio stream".into(),
+        ));
     }
     Ok(())
 }
@@ -805,7 +894,11 @@ async fn download_to_part(
                 let mut resp = match resp_res {
                     Ok(r) => r,
                     Err(e) => {
-                        let detail = if e.is_builder() { format!("{:?}", e) } else { e.to_string() };
+                        let detail = if e.is_builder() {
+                            format!("{:?}", e)
+                        } else {
+                            e.to_string()
+                        };
                         last_err = Some(IngestError::Network(detail));
                         if attempt < 2 {
                             tokio::time::sleep(Duration::from_millis(400)).await;
@@ -822,7 +915,10 @@ async fn download_to_part(
                     return DownloadOutcome::Forbidden(status.as_u16());
                 }
                 if !status.is_success() {
-                    last_err = Some(IngestError::Network(format!("Download returned HTTP {}", status)));
+                    last_err = Some(IngestError::Network(format!(
+                        "Download returned HTTP {}",
+                        status
+                    )));
                     if attempt < 2 && status.is_server_error() {
                         tokio::time::sleep(Duration::from_millis(400)).await;
                         continue;
@@ -906,7 +1002,9 @@ async fn download_to_part(
                     break;
                 }
                 if window_buf.is_empty() {
-                    last_err = Some(IngestError::Network("Empty response chunk from server".into()));
+                    last_err = Some(IngestError::Network(
+                        "Empty response chunk from server".into(),
+                    ));
                     break;
                 }
 
@@ -932,7 +1030,8 @@ async fn download_to_part(
                 drop(file);
                 let _ = fs::remove_file(part_path).await;
                 return DownloadOutcome::Err(
-                    last_err.unwrap_or_else(|| IngestError::Network("Chunked download failed".into())),
+                    last_err
+                        .unwrap_or_else(|| IngestError::Network("Chunked download failed".into())),
                 );
             }
         }
@@ -942,7 +1041,11 @@ async fn download_to_part(
             Err(e) => {
                 drop(file);
                 let _ = fs::remove_file(part_path).await;
-                let detail = if e.is_builder() { format!("{:?}", e) } else { e.to_string() };
+                let detail = if e.is_builder() {
+                    format!("{:?}", e)
+                } else {
+                    e.to_string()
+                };
                 return DownloadOutcome::Err(IngestError::Network(detail));
             }
         };
@@ -1000,7 +1103,11 @@ async fn download_to_part(
     }
     drop(file);
 
-    let sha256: String = hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect();
+    let sha256: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect();
     DownloadOutcome::Ok { sha256 }
 }
 
@@ -1015,8 +1122,12 @@ pub async fn ingest(
 ) -> Result<TrackIngestResult, IngestError> {
     let incoming_dir = cache_dir.join("incoming");
     let tracks_dir = cache_dir.join("tracks");
-    fs::create_dir_all(&incoming_dir).await.map_err(|e| IngestError::Io(e.to_string()))?;
-    fs::create_dir_all(&tracks_dir).await.map_err(|e| IngestError::Io(e.to_string()))?;
+    fs::create_dir_all(&incoming_dir)
+        .await
+        .map_err(|e| IngestError::Io(e.to_string()))?;
+    fs::create_dir_all(&tracks_dir)
+        .await
+        .map_err(|e| IngestError::Io(e.to_string()))?;
 
     if let Some(ref tx) = progress_tx {
         let _ = tx.try_send(IngestProgress {
@@ -1041,7 +1152,10 @@ pub async fn ingest(
 
             while next_idx < yt_resolver.resolver_count() {
                 check_cancel(&cancel, &part_path).await?;
-                let (cand, won_idx) = match yt_resolver.resolve_from_index(&vid, next_idx, use_cache).await {
+                let (cand, won_idx) = match yt_resolver
+                    .resolve_from_index(&vid, next_idx, use_cache)
+                    .await
+                {
                     Ok(pair) => pair,
                     Err(e) => {
                         if last_err.is_none() {
@@ -1050,7 +1164,10 @@ pub async fn ingest(
                         break;
                     }
                 };
-                let ua = cand.download_user_agent.as_deref().unwrap_or(VESPER_USER_AGENT);
+                let ua = cand
+                    .download_user_agent
+                    .as_deref()
+                    .unwrap_or(VESPER_USER_AGENT);
                 match download_to_part(
                     &client,
                     &cand.audio_url,
@@ -1068,7 +1185,10 @@ pub async fn ingest(
                     }
                     DownloadOutcome::Forbidden(code) => {
                         yt_resolver.invalidate(&vid);
-                        last_err = Some(IngestError::Network(format!("Download returned HTTP {}", code)));
+                        last_err = Some(IngestError::Network(format!(
+                            "Download returned HTTP {}",
+                            code
+                        )));
                         next_idx = won_idx + 1;
                         use_cache = false;
                         continue;
@@ -1085,7 +1205,9 @@ pub async fn ingest(
                 None => {
                     let _ = fs::remove_file(&part_path).await;
                     return Err(last_err.unwrap_or_else(|| {
-                        IngestError::Network("All YouTube audio stream sources returned HTTP 403".into())
+                        IngestError::Network(
+                            "All YouTube audio stream sources returned HTTP 403".into(),
+                        )
                     }));
                 }
             }
@@ -1121,7 +1243,10 @@ pub async fn ingest(
                 DownloadOutcome::Ok { sha256 } => (r, "Direct URL".to_string(), sha256),
                 DownloadOutcome::Forbidden(code) => {
                     let _ = fs::remove_file(&part_path).await;
-                    return Err(IngestError::Network(format!("Download returned HTTP {}", code)));
+                    return Err(IngestError::Network(format!(
+                        "Download returned HTTP {}",
+                        code
+                    )));
                 }
                 DownloadOutcome::Err(e) => {
                     let _ = fs::remove_file(&part_path).await;
@@ -1168,12 +1293,30 @@ mod tests {
     #[test]
     fn test_youtube_url_normalization() {
         assert_eq!(normalize_youtube_id("dQw4w9WgXcQ").unwrap(), "dQw4w9WgXcQ");
-        assert_eq!(normalize_youtube_id("https://youtu.be/dQw4w9WgXcQ?t=12").unwrap(), "dQw4w9WgXcQ");
-        assert_eq!(normalize_youtube_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL1").unwrap(), "dQw4w9WgXcQ");
-        assert_eq!(normalize_youtube_id("https://youtube.com/shorts/dQw4w9WgXcQ").unwrap(), "dQw4w9WgXcQ");
-        assert!(matches!(normalize_youtube_id(""), Err(IngestError::BadUrl(_))));
-        assert!(matches!(normalize_youtube_id("not a url!"), Err(IngestError::BadUrl(_))));
-        assert!(matches!(normalize_youtube_id("https://example.com/watch?v=dQw4w9WgXcQ"), Err(IngestError::BadUrl(_))));
+        assert_eq!(
+            normalize_youtube_id("https://youtu.be/dQw4w9WgXcQ?t=12").unwrap(),
+            "dQw4w9WgXcQ"
+        );
+        assert_eq!(
+            normalize_youtube_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL1").unwrap(),
+            "dQw4w9WgXcQ"
+        );
+        assert_eq!(
+            normalize_youtube_id("https://youtube.com/shorts/dQw4w9WgXcQ").unwrap(),
+            "dQw4w9WgXcQ"
+        );
+        assert!(matches!(
+            normalize_youtube_id(""),
+            Err(IngestError::BadUrl(_))
+        ));
+        assert!(matches!(
+            normalize_youtube_id("not a url!"),
+            Err(IngestError::BadUrl(_))
+        ));
+        assert!(matches!(
+            normalize_youtube_id("https://example.com/watch?v=dQw4w9WgXcQ"),
+            Err(IngestError::BadUrl(_))
+        ));
     }
 
     struct FailingResolver;
@@ -1192,7 +1335,9 @@ mod tests {
 
         tokio::spawn(async move {
             for _ in 0..8 {
-                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
                 let data = audio_bytes.clone();
                 let srv = base_clone.clone();
                 tokio::spawn(async move {
@@ -1204,7 +1349,8 @@ mod tests {
                             "status": "tunnel",
                             "url": format!("{}/audio.wav", srv),
                             "filename": "Mock Choir Track.wav"
-                        }).to_string();
+                        })
+                        .to_string();
                         let resp = format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                             body.len(), body
@@ -1254,7 +1400,9 @@ mod tests {
             cancel.clone(),
             &cache,
             &resolver,
-        ).await.unwrap();
+        )
+        .await
+        .unwrap();
 
         assert!(!r1.reused_cached);
         assert!(Path::new(&r1.local_path).exists());
@@ -1269,11 +1417,16 @@ mod tests {
             cancel,
             &cache,
             &resolver,
-        ).await.unwrap();
+        )
+        .await
+        .unwrap();
 
         assert!(r2.reused_cached);
         assert_eq!(r1.sha256, r2.sha256);
-        assert_eq!(std::fs::read_dir(cache.join("incoming")).unwrap().count(), 0);
+        assert_eq!(
+            std::fs::read_dir(cache.join("incoming")).unwrap().count(),
+            0
+        );
         let _ = std::fs::remove_dir_all(&cache);
     }
 
@@ -1306,10 +1459,14 @@ mod tests {
             cancel,
             &cache,
             &resolver,
-        ).await;
+        )
+        .await;
 
         assert!(matches!(res, Err(IngestError::Cancelled)));
-        assert_eq!(std::fs::read_dir(cache.join("incoming")).unwrap().count(), 0);
+        assert_eq!(
+            std::fs::read_dir(cache.join("incoming")).unwrap().count(),
+            0
+        );
         assert_eq!(std::fs::read_dir(cache.join("tracks")).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&cache);
     }
@@ -1332,7 +1489,10 @@ mod tests {
             }
         });
         let r = InnertubeResolver::with_endpoint(format!("http://{}/youtubei/v1/player", addr));
-        let res = r.resolve("https://youtu.be/uAaMPxDO2Wc?si=-Z2ZxivPYmwzTxZA").await.unwrap();
+        let res = r
+            .resolve("https://youtu.be/uAaMPxDO2Wc?si=-Z2ZxivPYmwzTxZA")
+            .await
+            .unwrap();
         assert_eq!(res.audio_url, "https://example.invalid/audio140.m4a");
         assert_eq!(res.title, "Psalm 23");
         assert_eq!(res.duration_ms, 291_000);

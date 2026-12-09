@@ -92,13 +92,25 @@ pub struct PersistedData {
     pub choir_songs: Vec<ChoirSong>,
 }
 
-fn default_theme_id() -> String { "obsidian".to_string() }
-fn default_font_family() -> String { "serif".to_string() }
-fn default_font_weight() -> String { "normal".to_string() }
-fn default_text_align() -> String { "center".to_string() }
-fn default_line_spacing() -> u32 { 135 }
+fn default_theme_id() -> String {
+    "obsidian".to_string()
+}
+fn default_font_family() -> String {
+    "serif".to_string()
+}
+fn default_font_weight() -> String {
+    "normal".to_string()
+}
+fn default_text_align() -> String {
+    "center".to_string()
+}
+fn default_line_spacing() -> u32 {
+    135
+}
 
-fn default_rev() -> u64 { 1 }
+fn default_rev() -> u64 {
+    1
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiStateResponse {
@@ -146,7 +158,11 @@ fn now_ms() -> u64 {
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
-    hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect()
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect()
 }
 
 impl VesperEngine {
@@ -210,11 +226,15 @@ impl VesperEngine {
     }
 
     fn hash_path(&self) -> Option<PathBuf> {
-        self.data_dir.as_ref().map(|d| d.join("vesper-state.sha256"))
+        self.data_dir
+            .as_ref()
+            .map(|d| d.join("vesper-state.sha256"))
     }
 
     fn load_from_disk(&mut self) {
-        let Some(path) = self.state_path() else { return };
+        let Some(path) = self.state_path() else {
+            return;
+        };
         if let Ok(bytes) = fs::read(&path) {
             let computed = sha256_hex(&bytes);
             if let Some(hp) = self.hash_path() {
@@ -237,11 +257,22 @@ impl VesperEngine {
                 self.live.custom_bg_path = data.custom_bg_path;
                 self.service_order = data.service_order;
                 self.hymns = data.hymns;
-                for h in &mut self.hymns { h.body = crate::bible::clean_hymn_body(&h.body); }
+                for h in &mut self.hymns {
+                    h.body = crate::bible::clean_hymn_body(&h.body);
+                }
                 if self.hymns.len() < 20 {
                     for (id, title, author, body) in builtin_hymns() {
-                        if !self.hymns.iter().any(|h| h.id == id || h.title.eq_ignore_ascii_case(&title)) {
-                            self.hymns.push(HymnItem { id, title, author, body });
+                        if !self
+                            .hymns
+                            .iter()
+                            .any(|h| h.id == id || h.title.eq_ignore_ascii_case(&title))
+                        {
+                            self.hymns.push(HymnItem {
+                                id,
+                                title,
+                                author,
+                                body,
+                            });
                         }
                     }
                 }
@@ -250,7 +281,8 @@ impl VesperEngine {
                     self.choir_songs = data.choir_songs;
                     if let Some(dox) = self.choir_songs.iter_mut().find(|s| s.id == "cs-doxology") {
                         if dox.tracks.is_empty() {
-                            dox.tracks = crate::choirsync::ensure_demo_tracks(self.data_dir.as_deref());
+                            dox.tracks =
+                                crate::choirsync::ensure_demo_tracks(self.data_dir.as_deref());
                         }
                     }
                 }
@@ -299,8 +331,20 @@ impl VesperEngine {
         search_verses(&self.verses, query, translation)
     }
 
-    pub fn set_preview(&mut self, title: String, subtitle: String, body: String, source_kind: String) {
-        let pages = paginate_slide(&title, &subtitle, &body, &source_kind, self.live.scale_percent);
+    pub fn set_preview(
+        &mut self,
+        title: String,
+        subtitle: String,
+        body: String,
+        source_kind: String,
+    ) {
+        let pages = paginate_slide(
+            &title,
+            &subtitle,
+            &body,
+            &source_kind,
+            self.live.scale_percent,
+        );
         self.preview = Some(SlidePayload {
             title,
             subtitle,
@@ -319,8 +363,20 @@ impl VesperEngine {
         }
     }
 
-    pub fn publish_direct(&mut self, title: String, subtitle: String, body: String, source_kind: String) {
-        let pages = paginate_slide(&title, &subtitle, &body, &source_kind, self.live.scale_percent);
+    pub fn publish_direct(
+        &mut self,
+        title: String,
+        subtitle: String,
+        body: String,
+        source_kind: String,
+    ) {
+        let pages = paginate_slide(
+            &title,
+            &subtitle,
+            &body,
+            &source_kind,
+            self.live.scale_percent,
+        );
         let slide = SlidePayload {
             title,
             subtitle,
@@ -345,7 +401,13 @@ impl VesperEngine {
         self.save_to_disk();
     }
 
-    pub fn set_presentation_style(&mut self, font_family: String, font_weight: String, text_align: String, line_spacing_pct: u32) {
+    pub fn set_presentation_style(
+        &mut self,
+        font_family: String,
+        font_weight: String,
+        text_align: String,
+        line_spacing_pct: u32,
+    ) {
         self.live.font_family = font_family;
         self.live.font_weight = font_weight;
         self.live.text_align = text_align;
@@ -374,11 +436,15 @@ impl VesperEngine {
         self.live.scale_percent = clamped;
         if let Some(ref mut p) = self.preview {
             p.pages = paginate_slide(&p.title, &p.subtitle, &p.raw_body, &p.source_kind, clamped);
-            if p.current_page >= p.pages.len() { p.current_page = p.pages.len().saturating_sub(1); }
+            if p.current_page >= p.pages.len() {
+                p.current_page = p.pages.len().saturating_sub(1);
+            }
         }
         if let Some(ref mut l) = self.live.slide {
             l.pages = paginate_slide(&l.title, &l.subtitle, &l.raw_body, &l.source_kind, clamped);
-            if l.current_page >= l.pages.len() { l.current_page = l.pages.len().saturating_sub(1); }
+            if l.current_page >= l.pages.len() {
+                l.current_page = l.pages.len().saturating_sub(1);
+            }
         }
         self.live.updated_at_ms = now_ms();
         self.save_to_disk();
@@ -386,8 +452,11 @@ impl VesperEngine {
 
     pub fn step_live_page(&mut self, delta: i32) {
         if let Some(ref mut slide) = self.live.slide {
-            if slide.pages.is_empty() { return; }
-            let next = (slide.current_page as i32 + delta).clamp(0, (slide.pages.len() - 1) as i32) as usize;
+            if slide.pages.is_empty() {
+                return;
+            }
+            let next = (slide.current_page as i32 + delta).clamp(0, (slide.pages.len() - 1) as i32)
+                as usize;
             slide.current_page = next;
             self.live.updated_at_ms = now_ms();
         }
@@ -426,7 +495,13 @@ impl VesperEngine {
         self.live.updated_at_ms = now_ms();
     }
 
-    pub fn add_service_item(&mut self, kind: String, title: String, subtitle: String, body: String) {
+    pub fn add_service_item(
+        &mut self,
+        kind: String,
+        title: String,
+        subtitle: String,
+        body: String,
+    ) {
         self.service_order.push(ServiceItem {
             id: format!("svc-{}", now_ms()),
             kind,
@@ -444,7 +519,9 @@ impl VesperEngine {
 
     pub fn move_service_item(&mut self, id: &str, direction: i32) {
         if let Some(idx) = self.service_order.iter().position(|i| i.id == id) {
-            let target = (idx as i32 + direction).clamp(0, self.service_order.len().saturating_sub(1) as i32) as usize;
+            let target = (idx as i32 + direction)
+                .clamp(0, self.service_order.len().saturating_sub(1) as i32)
+                as usize;
             if target != idx {
                 let item = self.service_order.remove(idx);
                 self.service_order.insert(target, item);
@@ -454,13 +531,22 @@ impl VesperEngine {
     }
 
     pub fn upsert_hymn(&mut self, id: String, title: String, author: String, body: String) {
-        let clean_id = if id.trim().is_empty() { format!("hymn-{}", now_ms()) } else { id };
+        let clean_id = if id.trim().is_empty() {
+            format!("hymn-{}", now_ms())
+        } else {
+            id
+        };
         if let Some(existing) = self.hymns.iter_mut().find(|h| h.id == clean_id) {
             existing.title = title;
             existing.author = author;
             existing.body = body;
         } else {
-            self.hymns.push(HymnItem { id: clean_id, title, author, body });
+            self.hymns.push(HymnItem {
+                id: clean_id,
+                title,
+                author,
+                body,
+            });
         }
         self.save_to_disk();
     }
@@ -482,17 +568,37 @@ impl VesperEngine {
     }
 
     pub fn save_sermon_note(&mut self, title: String, body: String) {
-        self.sermon_note = SermonNote { title, body, updated_at_ms: now_ms() };
+        self.sermon_note = SermonNote {
+            title,
+            body,
+            updated_at_ms: now_ms(),
+        };
         self.save_to_disk();
     }
 
     // ChoirSync Song & Vocal Part Management
-    pub fn data_dir_path(&self) -> Option<PathBuf> { self.data_dir.clone() }
+    pub fn data_dir_path(&self) -> Option<PathBuf> {
+        self.data_dir.clone()
+    }
 
-    pub fn bump_manifest_rev(&mut self) -> u64 { self.manifest_rev += 1; self.manifest_rev }
+    pub fn bump_manifest_rev(&mut self) -> u64 {
+        self.manifest_rev += 1;
+        self.manifest_rev
+    }
 
-    pub fn upsert_choir_song(&mut self, id: String, title: String, key_signature: String, bpm: u32, youtube_ref_url: String) -> String {
-        let clean_id = if id.trim().is_empty() { format!("cs-{}", now_ms()) } else { id };
+    pub fn upsert_choir_song(
+        &mut self,
+        id: String,
+        title: String,
+        key_signature: String,
+        bpm: u32,
+        youtube_ref_url: String,
+    ) -> String {
+        let clean_id = if id.trim().is_empty() {
+            format!("cs-{}", now_ms())
+        } else {
+            id
+        };
         if let Some(existing) = self.choir_songs.iter_mut().find(|s| s.id == clean_id) {
             existing.title = title;
             existing.key_signature = key_signature;
@@ -514,7 +620,17 @@ impl VesperEngine {
         clean_id
     }
 
-    pub fn add_choir_track_full(&mut self, song_id: &str, role: String, label: String, local_path: String, source_url: String, sha256: String, duration_ms: u64, source_label: String) {
+    pub fn add_choir_track_full(
+        &mut self,
+        song_id: &str,
+        role: String,
+        label: String,
+        local_path: String,
+        source_url: String,
+        sha256: String,
+        duration_ms: u64,
+        source_label: String,
+    ) {
         let computed_sha = if sha256.is_empty() {
             crate::choirsync::sha256_file_hex(std::path::Path::new(&local_path))
         } else {
@@ -536,8 +652,24 @@ impl VesperEngine {
         }
     }
 
-    pub fn add_choir_track(&mut self, song_id: &str, role: String, label: String, local_path: String, source_url: String) {
-        self.add_choir_track_full(song_id, role, label, local_path, source_url, String::new(), 0, "Local File".to_string());
+    pub fn add_choir_track(
+        &mut self,
+        song_id: &str,
+        role: String,
+        label: String,
+        local_path: String,
+        source_url: String,
+    ) {
+        self.add_choir_track_full(
+            song_id,
+            role,
+            label,
+            local_path,
+            source_url,
+            String::new(),
+            0,
+            "Local File".to_string(),
+        );
     }
 
     pub fn remove_choir_track(&mut self, song_id: &str, track_id: &str) {
@@ -554,7 +686,9 @@ impl VesperEngine {
         self.save_to_disk();
     }
 
-    pub fn choir_songs_clone(&self) -> Vec<ChoirSong> { self.choir_songs.clone() }
+    pub fn choir_songs_clone(&self) -> Vec<ChoirSong> {
+        self.choir_songs.clone()
+    }
 
     pub fn live_snapshot(&self) -> LiveSnapshot {
         self.live.clone()

@@ -468,10 +468,25 @@ pub fn ensure_demo_tracks(data_dir: Option<&Path>) -> Vec<ChoirTrack> {
         .collect();
 
     let defs = [
-        ("trk-demo-full", "Full Mix", "Doxology - Full SATB Mix.wav", full),
-        ("trk-demo-soprano", "Soprano", "Doxology - Soprano Part.wav", soprano),
+        (
+            "trk-demo-full",
+            "Full Mix",
+            "Doxology - Full SATB Mix.wav",
+            full,
+        ),
+        (
+            "trk-demo-soprano",
+            "Soprano",
+            "Doxology - Soprano Part.wav",
+            soprano,
+        ),
         ("trk-demo-alto", "Alto", "Doxology - Alto Part.wav", alto),
-        ("trk-demo-tenor", "Tenor", "Doxology - Tenor Part.wav", tenor),
+        (
+            "trk-demo-tenor",
+            "Tenor",
+            "Doxology - Tenor Part.wav",
+            tenor,
+        ),
         ("trk-demo-bass", "Bass", "Doxology - Bass Part.wav", bass),
     ];
 
@@ -544,7 +559,10 @@ fn extract_auth_token(req: &str, params: &HashMap<String, String>) -> Option<Str
         if let Some((name, value)) = trimmed.split_once(':') {
             if name.eq_ignore_ascii_case("Authorization") {
                 let v = value.trim();
-                if let Some(tok) = v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")) {
+                if let Some(tok) = v
+                    .strip_prefix("Bearer ")
+                    .or_else(|| v.strip_prefix("bearer "))
+                {
                     if !tok.trim().is_empty() {
                         return Some(tok.trim().to_string());
                     }
@@ -552,7 +570,10 @@ fn extract_auth_token(req: &str, params: &HashMap<String, String>) -> Option<Str
             }
         }
     }
-    params.get("token").filter(|t| !t.trim().is_empty()).cloned()
+    params
+        .get("token")
+        .filter(|t| !t.trim().is_empty())
+        .cloned()
 }
 
 fn url_decode(s: &str) -> String {
@@ -596,7 +617,8 @@ pub fn start_host_services(
     if HOST_RUNNING.load(Ordering::SeqCst) {
         return true;
     }
-    let udp_sock = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, CHOIRSYNC_UDP_PORT)).ok();
+    let udp_sock =
+        UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, CHOIRSYNC_UDP_PORT)).ok();
     if let Some(ref s) = udp_sock {
         let _ = s.set_nonblocking(true);
     }
@@ -622,7 +644,8 @@ pub fn start_host_services(
                                 .map(|s| (s.host_name.clone(), s.host_port))
                                 .unwrap_or_else(|_| ("Vesper Host".into(), CHOIRSYNC_TCP_PORT));
                             // Do not expose active song, members, or pairing credentials in broadcast discovery.
-                            let reply = format!("VESPER_HOST|{}|{}|{}|Pairing Required", nonce, name, port);
+                            let reply =
+                                format!("VESPER_HOST|{}|{}|{}|Pairing Required", nonce, name, port);
                             let _ = socket.send_to(reply.as_bytes(), peer);
                         }
                     }
@@ -696,9 +719,21 @@ pub fn start_host_services(
                             .unwrap_or_else(|| "Full Mix".into());
                         let code = params.get("code").map(|s| s.as_str()).unwrap_or("");
 
-                        let join_res = sess_tcp.lock().map_err(|_| "Session lock error").and_then(|mut s| {
-                            handle_join_request(&mut s, mid, mname, pref, code, token.as_deref(), now)
-                        });
+                        let join_res =
+                            sess_tcp
+                                .lock()
+                                .map_err(|_| "Session lock error")
+                                .and_then(|mut s| {
+                                    handle_join_request(
+                                        &mut s,
+                                        mid,
+                                        mname,
+                                        pref,
+                                        code,
+                                        token.as_deref(),
+                                        now,
+                                    )
+                                });
                         match join_res {
                             Ok(outcome) => {
                                 let approval_str = match outcome.approval {
@@ -733,13 +768,15 @@ pub fn start_host_services(
                         };
                         let auth_outcome = sess_tcp.lock().ok().map(|mut s| {
                             let tok_str = token.as_deref().unwrap_or("");
-                            let authorized_id = authorize_member(&s, tok_str, now).map(|m| m.id.clone());
+                            let authorized_id =
+                                authorize_member(&s, tok_str, now).map(|m| m.id.clone());
                             match authorized_id {
                                 Ok(auth_id) => {
                                     if !requested_id.is_empty() && auth_id != requested_id {
                                         return Err(AuthError::Denied);
                                     }
-                                    if let Some(m) = s.members.iter_mut().find(|m| m.id == auth_id) {
+                                    if let Some(m) = s.members.iter_mut().find(|m| m.id == auth_id)
+                                    {
                                         m.readiness = readiness;
                                         m.last_seen_ms = now;
                                     }
@@ -778,7 +815,9 @@ pub fn start_host_services(
                         let auth_ok = sess_tcp
                             .lock()
                             .ok()
-                            .map(|s| authorize_member(&s, token.as_deref().unwrap_or(""), now).is_ok())
+                            .map(|s| {
+                                authorize_member(&s, token.as_deref().unwrap_or(""), now).is_ok()
+                            })
                             .unwrap_or(false);
                         if !auth_ok {
                             write_json_response(
@@ -830,16 +869,17 @@ pub fn start_host_services(
                         let auth_check = sess_tcp.lock().ok().map(|s| {
                             let res = authorize_member(&s, token.as_deref().unwrap_or(""), now);
                             match res {
-                                Ok(member) => Ok((s.clone(), member.id.clone(), member.assigned_role.clone())),
+                                Ok(member) => {
+                                    Ok((s.clone(), member.id.clone(), member.assigned_role.clone()))
+                                }
                                 Err(e) => Err(e),
                             }
                         });
                         match auth_check {
                             Some(Ok((s, auth_member_id, assigned_role))) => {
-                                let active_song_opt = songs_ref
-                                    .lock()
-                                    .ok()
-                                    .and_then(|songs| songs.iter().find(|x| x.id == s.active_song_id).cloned());
+                                let active_song_opt = songs_ref.lock().ok().and_then(|songs| {
+                                    songs.iter().find(|x| x.id == s.active_song_id).cloned()
+                                });
                                 let active_song_lyrics = active_song_opt
                                     .as_ref()
                                     .map(|x| x.lyrics.clone())

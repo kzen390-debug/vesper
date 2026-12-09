@@ -50,7 +50,10 @@ pub fn verify_lan_token(expected: &str, supplied: Option<&str>) -> bool {
         return false;
     }
     match supplied {
-        Some(tok) => constant_time_eq(&tok.trim().to_ascii_uppercase(), &expected.trim().to_ascii_uppercase()),
+        Some(tok) => constant_time_eq(
+            &tok.trim().to_ascii_uppercase(),
+            &expected.trim().to_ascii_uppercase(),
+        ),
         None => false,
     }
 }
@@ -363,7 +366,8 @@ pub fn start_server(engine: Arc<Mutex<VesperEngine>>, port: u16) -> bool {
                         let auth_and_json = engine.lock().ok().map(|g| {
                             let ok = verify_lan_token(&g.lan_token, supplied_tok.as_deref());
                             let json = if ok {
-                                serde_json::to_string(&g.live_snapshot()).unwrap_or_else(|_| "{}".into())
+                                serde_json::to_string(&g.live_snapshot())
+                                    .unwrap_or_else(|_| "{}".into())
                             } else {
                                 "{\"error\":\"Unauthorized\"}".into()
                             };
