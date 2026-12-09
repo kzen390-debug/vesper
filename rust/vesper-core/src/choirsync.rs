@@ -723,7 +723,6 @@ pub fn start_host_services(
     true
 }
 
-
 fn handle_tcp_client(
     mut stream: TcpStream,
     sess_tcp: &Arc<Mutex<ChoirSyncSession>>,
@@ -1025,11 +1024,7 @@ fn handle_tcp_client(
             }
         }
     } else {
-        write_json_response(
-            &mut stream,
-            "404 Not Found",
-            "{\"error\":\"Not found\"}",
-        );
+        write_json_response(&mut stream, "404 Not Found", "{\"error\":\"Not found\"}");
     }
     let _ = stream.flush();
 }
