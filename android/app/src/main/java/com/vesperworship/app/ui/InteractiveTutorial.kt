@@ -703,8 +703,7 @@ private fun TutorialAnimatedStage(
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("PSALM 23:1 (KJV)", color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
                         Text(
-                            "The LORD is my shepherd;
-I shall not want.",
+                            "The LORD is my shepherd;\nI shall not want.",
                             color = TextPrimary,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Medium,
@@ -785,8 +784,7 @@ I shall not want.",
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("FULLSCREEN BOXLESS LYRICS", color = accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
                         Text(
-                            "Praise God from whom
-all blessings flow",
+                            "Praise God from whom\nall blessings flow",
                             color = TextPrimary,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Medium,
