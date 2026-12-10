@@ -3114,6 +3114,7 @@ fun ChoirSyncScreen(
     }
 
     if (showListenerShareQr && connectedHostIp != null) {
+        val shareClipboard = LocalClipboardManager.current
         val shareHostIp = connectedHostIp!!
         val shareCode = remoteSession?.pairingCode?.ifBlank { pairingCodeInput } ?: pairingCodeInput
         val shareUrl = if (shareCode.isNotBlank()) {
@@ -3159,7 +3160,7 @@ fun ChoirSyncScreen(
                 if (shareCode.isNotBlank()) {
                     Button(
                         onClick = {
-                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(shareCode))
+                            shareClipboard.setText(androidx.compose.ui.text.AnnotatedString(shareCode))
                             statusBanner = "Copied pairing code: $shareCode"
                             showListenerShareQr = false
                         },
