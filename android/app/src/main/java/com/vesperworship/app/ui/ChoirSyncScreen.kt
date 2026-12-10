@@ -66,6 +66,8 @@ import com.vesperworship.app.ui.components.*
 import com.vesperworship.app.ui.theme.*
 import com.vesperworship.app.updater.VesperQrCodeBox
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -298,13 +300,13 @@ fun ChoirSyncScreen(
         return try {
             // Run directed/unicast UDP AND direct Hotspot/Gateway HTTP probe together so
             // a phone hosting BOTH Mobile Hotspot and ChoirSync is discovered immediately.
-            val (directedUdpHosts, gatewayHosts) = kotlinx.coroutines.coroutineScope {
-                val udpDef = kotlinx.coroutines.async {
+            val (directedUdpHosts, gatewayHosts) = coroutineScope {
+                val udpDef = async {
                     ChoirSyncListenerClient.withMulticastLock(context) {
                         ChoirSyncListenerClient.discoverUdpDirectedHosts(18764, context)
                     }
                 }
-                val gwDef = kotlinx.coroutines.async {
+                val gwDef = async {
                     ChoirSyncListenerClient.probeGatewayHosts(18765, context)
                 }
                 udpDef.await() to gwDef.await()
