@@ -101,8 +101,7 @@ fun ChoirSyncScreen(
 
     // Host state
     var songSearchQuery by remember { mutableStateOf("") }
-    var focusedSongId by remember { mutableStateOf<String?>(null) }
-    var controllerExpanded by remember { mutableStateOf(true) }
+    var dockStage by remember { mutableIntStateOf(1) } // 0=Collapsed, 1=Expanded, 2=FullScreen Lyrics
     var dockPanel by remember { mutableIntStateOf(0) } // 0=Controls, 1=Audio & Sync, 2=Members
     var hostMonitorRole by remember { mutableStateOf("Full Mix") }
     var eqEnabled by remember { mutableStateOf(VesperAudioManager.isEqEnabled()) }
@@ -241,6 +240,7 @@ fun ChoirSyncScreen(
     var showQrScanner by remember { mutableStateOf(false) }
     var showManualPairing by remember { mutableStateOf(false) }
     var showEnlargedHostQr by remember { mutableStateOf(false) }
+    var showListenerShareQr by remember { mutableStateOf(false) }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -836,12 +836,8 @@ fun ChoirSyncScreen(
                 else -> 1000L
             }
 
-            val displayedSongs = remember(state.choirSongs, songSearchQuery, focusedSongId) {
-                val base = if (songSearchQuery.isBlank() && focusedSongId != null) {
-                    state.choirSongs.filter { it.id == focusedSongId }
-                } else {
-                    state.choirSongs
-                }
+            val displayedSongs = remember(state.choirSongs, songSearchQuery) {
+                val base = state.choirSongs
                 val q = songSearchQuery.trim()
                 if (q.isEmpty()) base else base.filter { song ->
                     song.title.contains(q, ignoreCase = true) ||
@@ -944,12 +940,16 @@ fun ChoirSyncScreen(
                 }
             }
 
-            // Host Layout: Songs + Inline Search on TOP, Collapsible Controller Dock (with Members!) on BOTTOM
+            val controllerExpanded = dockStage >= 1
+            val controllerFullScreen = dockStage == 2
+
+            // Host Layout: Songs + Inline Search on TOP, 3-Stage Collapsible Controller Dock on BOTTOM
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
             ) {
+                if (!controllerFullScreen) {
                 // Fixed inline Search Bar outside LazyColumn so keyboard focus NEVER drops while typing
                 Row(
                     modifier = Modifier
@@ -972,7 +972,6 @@ fun ChoirSyncScreen(
                             value = songSearchQuery,
                             onValueChange = {
                                 songSearchQuery = it
-                                if (it.isNotBlank()) focusedSongId = null
                             },
                             singleLine = true,
                             textStyle = TextStyle(color = TextPrimary, fontSize = 13.5.sp),
@@ -1027,19 +1026,15 @@ fun ChoirSyncScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                if (focusedSongId != null) "Focused Song" else "Songs (${state.choirSongs.size})",
+                                "Songs (${state.choirSongs.size})",
                                 color = TextPrimary,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 15.sp
                             )
-                            if (focusedSongId != null) {
-                                VesperPillChip(label = "All Songs", selected = true, accent = StandbyAmber) { focusedSongId = null }
-                            } else {
-                                TextButton(onClick = { showNewSongDialog = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                                    Icon(Icons.Default.Add, contentDescription = null, tint = ChoirCobalt, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("New Song", color = ChoirCobalt, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                                }
+                            TextButton(onClick = { showNewSongDialog = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                                Icon(Icons.Default.Add, contentDescription = null, tint = ChoirCobalt, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("New Song", color = ChoirCobalt, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -1059,7 +1054,6 @@ fun ChoirSyncScreen(
 
                     items(displayedSongs, key = { it.id }) { song ->
                         val isSelectedSong = song.id == activeSong?.id
-                        val isFocused = focusedSongId == song.id
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = Color(0xCC111722),
@@ -1101,17 +1095,7 @@ fun ChoirSyncScreen(
                                                 modifier = Modifier.size(17.dp)
                                             )
                                         }
-                                        IconButton(
-                                            onClick = { focusedSongId = if (isFocused) null else song.id },
-                                            modifier = Modifier.size(34.dp)
-                                        ) {
-                                            Icon(
-                                                if (isFocused) Icons.Default.FullscreenExit else Icons.Default.CenterFocusStrong,
-                                                contentDescription = if (isFocused) "Show All Songs" else "Focus Song",
-                                                tint = if (isFocused) StandbyAmber else TextTertiary,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
+
                                         IconButton(
                                             onClick = { songPendingDelete = song },
                                             modifier = Modifier.size(32.dp)
@@ -1191,76 +1175,21 @@ fun ChoirSyncScreen(
                                     }
                                 }
 
-                                // Clean, boxless Host Focus Song Lyrics Reader with Fullscreen toggle
-                                if (isFocused) {
-                                    val cleanHostLyrics = remember(song.lyrics) {
-                                        OnlineSongsClient.stripLrcTimestamps(song.lyrics).trim()
-                                    }
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 8.dp, bottom = 4.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Row(
-                                            Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text("LYRICS", color = ChoirCobalt, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
-                                            Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                if (cleanHostLyrics.isNotBlank()) {
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                        modifier = Modifier.clickable { fullscreenHostSong = song }
-                                                    ) {
-                                                        Icon(Icons.Default.Fullscreen, contentDescription = "Fullscreen Lyrics", tint = ChoirCobalt, modifier = Modifier.size(16.dp))
-                                                        Text("Fullscreen", color = ChoirCobalt, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                                    }
-                                                }
-                                                Text(
-                                                    if (cleanHostLyrics.isBlank()) "+ Add Lyrics" else "Edit",
-                                                    color = TextSecondary,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    modifier = Modifier.clickable { lyricsEditorSong = song }
-                                                )
-                                            }
-                                        }
-                                        if (cleanHostLyrics.isBlank()) {
-                                            Text(
-                                                "No lyrics added yet. Tap '+ Add Lyrics' to fetch or paste lyrics so both Host and Singers can read along.",
-                                                color = TextTertiary,
-                                                fontSize = 13.5.sp,
-                                                lineHeight = 21.sp
-                                            )
-                                        } else {
-                                            Text(
-                                                text = cleanHostLyrics,
-                                                color = TextPrimary,
-                                                fontSize = 17.5.sp,
-                                                lineHeight = 28.sp,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(vertical = 2.dp)
-                                            )
-                                        }
-                                    }
-                                }
                             }
                         }
                     }
                 }
+                }
 
-                // BOTTOM: Collapsible Smoked-Glass Transport Controller Dock (with integrated Members drawer!)
+                // BOTTOM: 3-Stage Collapsible Smoked-Glass Transport Controller Dock (Collapsed -> Controls/EQ/Members -> Full Screen Lyrics)
                 GlassSurface(
-                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                    shape = RoundedCornerShape(topStart = if (controllerFullScreen) 0.dp else 24.dp, topEnd = if (controllerFullScreen) 0.dp else 24.dp),
                     tint = if (isHosting) Color(0xED0E1B30) else Color(0xED0D131F),
                     accentBorder = if (isHosting) ChoirCobalt else Color.White,
                     borderAlpha = if (isHosting) 0.42f else 0.16f,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .then(if (controllerFullScreen) Modifier.weight(1f) else Modifier)
                         .navigationBarsPadding()
                         .pointerInput(Unit) {
                             var dragAccum = 0f
@@ -1268,12 +1197,12 @@ fun ChoirSyncScreen(
                                 onDragStart = { dragAccum = 0f },
                                 onVerticalDrag = { _, dragAmount ->
                                     dragAccum += dragAmount
-                                    if (dragAccum < -28f) {
-                                        controllerExpanded = true
+                                    if (dragAccum < -32f) {
+                                        dockStage = (dockStage + 1).coerceAtMost(2)
                                         dragAccum = 0f
-                                    } else if (dragAccum > 28f) {
-                                        controllerExpanded = false
-                                        dockPanel = 0
+                                    } else if (dragAccum > 32f) {
+                                        dockStage = (dockStage - 1).coerceAtLeast(0)
+                                        if (dockStage == 0) dockPanel = 0
                                         dragAccum = 0f
                                     }
                                 }
@@ -1299,7 +1228,7 @@ fun ChoirSyncScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { controllerExpanded = !controllerExpanded },
+                                .clickable { dockStage = if (dockStage == 0) 1 else if (dockStage == 1) 2 else 1 },
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1325,10 +1254,10 @@ fun ChoirSyncScreen(
                             }
 
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                // 3-Button Dock Switcher: Controls · Audio & Sync · Members
-                                val isControlsActive = controllerExpanded && dockPanel == 0
-                                val isAudioActive = controllerExpanded && dockPanel == 1
-                                val isMembersActive = controllerExpanded && dockPanel == 2
+                                // 3-Button Dock Switcher (Controls · EQ · Members) + Full Screen Lyrics button
+                                val isControlsActive = dockStage == 1 && dockPanel == 0
+                                val isAudioActive = dockStage == 1 && dockPanel == 1
+                                val isMembersActive = dockStage == 1 && dockPanel == 2
 
                                 Row(
                                     modifier = Modifier
@@ -1337,10 +1266,10 @@ fun ChoirSyncScreen(
                                         .border(1.dp, if (isControlsActive) ChoirCobalt else Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
                                         .clickable {
                                             if (isControlsActive) {
-                                                controllerExpanded = false
+                                                dockStage = 0
                                             } else {
                                                 dockPanel = 0
-                                                controllerExpanded = true
+                                                dockStage = 1
                                             }
                                         }
                                         .padding(horizontal = 8.dp, vertical = 5.dp),
@@ -1357,10 +1286,10 @@ fun ChoirSyncScreen(
                                         .border(1.dp, if (isAudioActive) ChoirCobalt else Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
                                         .clickable {
                                             if (isAudioActive) {
-                                                controllerExpanded = false
+                                                dockStage = 0
                                             } else {
                                                 dockPanel = 1
-                                                controllerExpanded = true
+                                                dockStage = 1
                                             }
                                         }
                                         .padding(horizontal = 8.dp, vertical = 5.dp),
@@ -1377,10 +1306,10 @@ fun ChoirSyncScreen(
                                         .border(1.dp, if (isMembersActive) ChoirCobalt else Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
                                         .clickable {
                                             if (isMembersActive) {
-                                                controllerExpanded = false
+                                                dockStage = 0
                                             } else {
                                                 dockPanel = 2
-                                                controllerExpanded = true
+                                                dockStage = 1
                                             }
                                         }
                                         .padding(horizontal = 8.dp, vertical = 5.dp),
@@ -1389,6 +1318,26 @@ fun ChoirSyncScreen(
                                 ) {
                                     Icon(Icons.Default.Groups, contentDescription = "Members", tint = if (isMembersActive) ChoirCobalt else TextSecondary, modifier = Modifier.size(14.dp))
                                     Text("${members.size}", color = if (isMembersActive) ChoirCobalt else TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(if (controllerFullScreen) ChoirCobalt.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.07f))
+                                        .border(1.dp, if (controllerFullScreen) ChoirCobalt else Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
+                                        .clickable {
+                                            dockStage = if (controllerFullScreen) 1 else 2
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        if (controllerFullScreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                                        contentDescription = if (controllerFullScreen) "Exit Full Screen" else "Full Screen Lyrics",
+                                        tint = if (controllerFullScreen) ChoirCobalt else TextSecondary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
                                 }
 
                                 if (!controllerExpanded) {
@@ -1441,9 +1390,132 @@ fun ChoirSyncScreen(
                         AnimatedVisibility(
                             visible = controllerExpanded,
                             enter = expandVertically() + fadeIn(),
-                            exit = shrinkVertically() + fadeOut()
+                            exit = shrinkVertically() + fadeOut(),
+                            modifier = if (controllerFullScreen) Modifier.weight(1f) else Modifier
                         ) {
-                            when (dockPanel) {
+                            if (controllerFullScreen) {
+                                val fsSong = activeSong
+                                val fsParagraphs = remember(fsSong?.lyrics) {
+                                    val formatted = OnlineSongsClient.formatLyricsIntoStanzas(fsSong?.lyrics.orEmpty())
+                                    if (formatted.isBlank()) emptyList() else formatted.split(Regex("\n{2,}"))
+                                }
+                                Column(
+                                    modifier = Modifier.fillMaxSize(),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            "LYRICS",
+                                            color = ChoirCobalt,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 1.4.sp
+                                        )
+                                        if (fsSong != null) {
+                                            Text(
+                                                if (fsParagraphs.isEmpty()) "+ Add Lyrics" else "Edit Lyrics",
+                                                color = ChoirCobalt,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.clickable { lyricsEditorSong = fsSong }
+                                            )
+                                        }
+                                    }
+
+                                    if (fsParagraphs.isEmpty()) {
+                                        Box(
+                                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                if (fsSong == null) "Select a song to view lyrics." else "No lyrics added yet. Tap '+ Add Lyrics' to search Hymnals or paste lyrics.",
+                                                color = TextTertiary,
+                                                fontSize = 14.sp,
+                                                textAlign = TextAlign.Center,
+                                                modifier = Modifier.padding(horizontal = 20.dp)
+                                            )
+                                        }
+                                    } else {
+                                        LazyColumn(
+                                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                                            contentPadding = PaddingValues(vertical = 8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(18.dp)
+                                        ) {
+                                            items(fsParagraphs.size) { idx ->
+                                                Text(
+                                                    text = fsParagraphs[idx],
+                                                    color = TextPrimary,
+                                                    fontSize = 19.sp,
+                                                    lineHeight = 29.sp,
+                                                    textAlign = TextAlign.Center,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Button(
+                                            onClick = {
+                                                if (hostSyncPlaying && VesperAudioManager.isLoaded()) {
+                                                    val nowPlaying = VesperAudioManager.togglePause()
+                                                    hostPaused = !nowPlaying
+                                                    if (isHosting && !isLocalPreview) {
+                                                        if (nowPlaying) {
+                                                            val pos = (VesperAudioManager.currentPositionMs().toLong() - hostTrackOnsetMs).coerceAtLeast(0L)
+                                                            onApplyJson(VesperNative.setHostPlayback(true, System.currentTimeMillis(), pos))
+                                                        } else {
+                                                            onApplyJson(VesperNative.setHostPlayback(false, 0L, playbackPosMs.toLong()))
+                                                        }
+                                                    }
+                                                } else {
+                                                    fsSong?.let { triggerHostSync(it, startMusicalPosMs = playbackPosMs.toLong().coerceAtLeast(0L)) }
+                                                }
+                                            },
+                                            enabled = fsSong != null,
+                                            colors = ButtonDefaults.buttonColors(containerColor = ChoirCobalt),
+                                            modifier = Modifier.weight(1f).height(40.dp)
+                                        ) {
+                                            Icon(
+                                                if (hostSyncPlaying && !hostPaused) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                if (hostSyncPlaying && !hostPaused) "Pause Sync" else "Start Sync",
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                hostSyncJob?.cancel()
+                                                VesperAudioManager.stop()
+                                                hostSyncPlaying = false
+                                                hostPaused = false
+                                                isScrubbing = false
+                                                playbackPosMs = 0
+                                                onApplyJson(VesperNative.setHostPlayback(false, 0L, 0L))
+                                            },
+                                            enabled = hostSyncPlaying || state.choirSession.isPlaying,
+                                            modifier = Modifier.height(40.dp)
+                                        ) {
+                                            Icon(Icons.Default.Stop, contentDescription = "Stop", tint = if (hostSyncPlaying || state.choirSession.isPlaying) LiveRed else TextTertiary, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Stop", fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+                            } else when (dockPanel) {
                                 2 -> {
                                     // PANEL 2: Connected Singers & Pairing
                                     Column(
@@ -2255,9 +2327,9 @@ fun ChoirSyncScreen(
             } else {
                 val snap = remoteSession
                 val rawLyrics = snap?.activeSongLyrics.orEmpty()
-                val cleanLyrics = remember(rawLyrics) { OnlineSongsClient.stripLrcTimestamps(rawLyrics).trim() }
-                val lyricLines = remember(cleanLyrics) {
-                    if (cleanLyrics.isBlank()) emptyList() else cleanLyrics.lines()
+                val cleanLyrics = remember(rawLyrics) { OnlineSongsClient.formatLyricsIntoStanzas(rawLyrics) }
+                val lyricParagraphs = remember(cleanLyrics) {
+                    if (cleanLyrics.isBlank()) emptyList() else cleanLyrics.split(Regex("\n{2,}"))
                 }
                 val lyricsListState = rememberLazyListState()
 
@@ -2323,6 +2395,17 @@ fun ChoirSyncScreen(
                                         Icon(
                                             Icons.Default.Sync,
                                             contentDescription = "Re-Sync",
+                                            tint = SingerAccent,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { showListenerShareQr = true },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.QrCode2,
+                                            contentDescription = "Share Session QR & Code",
                                             tint = SingerAccent,
                                             modifier = Modifier.size(18.dp)
                                         )
@@ -2431,7 +2514,7 @@ fun ChoirSyncScreen(
                             .weight(1f)
                             .fillMaxWidth()
                     ) {
-                        if (lyricLines.isEmpty()) {
+                        if (lyricParagraphs.isEmpty()) {
                             Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Icon(Icons.Default.Lyrics, contentDescription = null, tint = TextTertiary, modifier = Modifier.size(34.dp))
@@ -2454,19 +2537,19 @@ fun ChoirSyncScreen(
                             LazyColumn(
                                 state = lyricsListState,
                                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 22.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(18.dp),
                                 modifier = Modifier.fillMaxSize()
                             ) {
-                                items(lyricLines.size) { idx ->
-                                    val line = lyricLines[idx]
-                                    if (line.isBlank()) {
+                                items(lyricParagraphs.size) { idx ->
+                                    val paragraph = lyricParagraphs[idx]
+                                    if (paragraph.isBlank()) {
                                         Spacer(Modifier.height(10.dp))
                                     } else {
                                         Text(
-                                            text = line,
+                                            text = paragraph,
                                             color = TextPrimary,
                                             fontSize = 19.sp,
-                                            lineHeight = 28.sp,
+                                            lineHeight = 29.sp,
                                             textAlign = TextAlign.Center,
                                             modifier = Modifier.fillMaxWidth()
                                         )
@@ -2663,41 +2746,43 @@ fun ChoirSyncScreen(
                     }
 
                     if (importTab == 0) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OutlinedTextField(
-                                value = ytInput,
-                                onValueChange = { ytInput = it; ytError = null; ytSearchError = null },
-                                label = { Text("Search YouTube or paste URL / ID", fontSize = 12.sp) },
-                                singleLine = true,
-                                enabled = !ytRunning,
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(onSearch = { runYouTubeSearch(ytInput) }),
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(
-                                onClick = { runYouTubeSearch(ytInput) },
-                                enabled = !ytRunning && !ytSearching && ytInput.isNotBlank()
-                            ) {
-                                Icon(Icons.Default.Search, contentDescription = "Search YouTube", tint = ChoirCobalt)
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    clipboard.getText()?.text?.let {
-                                        ytInput = it.trim()
-                                        ytError = null
-                                        ytSearchError = null
+                        OutlinedTextField(
+                            value = ytInput,
+                            onValueChange = { ytInput = it; ytError = null; ytSearchError = null },
+                            placeholder = { Text("Search YouTube or paste URL / ID", fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            leadingIcon = {
+                                Icon(Icons.Default.Search, contentDescription = null, tint = ChoirCobalt, modifier = Modifier.size(18.dp))
+                            },
+                            trailingIcon = if (ytInput.isNotBlank() && !ytRunning) {
+                                {
+                                    IconButton(onClick = { ytInput = ""; ytError = null; ytSearchError = null }) {
+                                        Icon(Icons.Default.Close, contentDescription = "Clear", tint = TextSecondary, modifier = Modifier.size(16.dp))
                                     }
-                                },
-                                enabled = !ytRunning,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
-                            ) { Text("Paste", fontSize = 11.sp) }
-                        }
+                                }
+                            } else null,
+                            singleLine = true,
+                            enabled = !ytRunning,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { runYouTubeSearch(ytInput) }),
+                            modifier = Modifier.fillMaxWidth()
+                        )
 
                         if (!ytRunning) {
                             Row(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                VesperPillChip(
+                                    label = "Paste URL",
+                                    selected = false,
+                                    accent = StandbyAmber
+                                ) {
+                                    clipboard.getText()?.text?.let {
+                                        ytInput = it.trim()
+                                        ytError = null
+                                        ytSearchError = null
+                                    }
+                                }
                                 VesperPillChip(
                                     label = "Search: $quickSearchQuery",
                                     selected = false,
@@ -3028,9 +3113,73 @@ fun ChoirSyncScreen(
         )
     }
 
+    if (showListenerShareQr && connectedHostIp != null) {
+        val shareHostIp = connectedHostIp!!
+        val shareCode = remoteSession?.pairingCode?.ifBlank { pairingCodeInput } ?: pairingCodeInput
+        val shareUrl = if (shareCode.isNotBlank()) {
+            "vesper://choirsync?host=$shareHostIp&port=$connectedHostPort&code=$shareCode"
+        } else {
+            "vesper://choirsync?host=$shareHostIp&port=$connectedHostPort"
+        }
+        AlertDialog(
+            onDismissRequest = { showListenerShareQr = false },
+            containerColor = SlateCard,
+            title = {
+                Column {
+                    Text("Share ChoirSync Session", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Other singers can scan this QR or enter the code", color = TextSecondary, fontSize = 12.sp)
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    VesperQrCodeBox(content = shareUrl, size = 210.dp)
+                    if (shareCode.isNotBlank()) {
+                        Text("6-Digit Pairing Code", color = TextSecondary, fontSize = 11.5.sp)
+                        Text(
+                            shareCode,
+                            color = SingerAccent,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 26.sp,
+                            letterSpacing = 6.sp
+                        )
+                    }
+                    Text(
+                        "$shareHostIp:$connectedHostPort",
+                        color = TextTertiary,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp
+                    )
+                }
+            },
+            confirmButton = {
+                if (shareCode.isNotBlank()) {
+                    Button(
+                        onClick = {
+                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(shareCode))
+                            statusBanner = "Copied pairing code: $shareCode"
+                            showListenerShareQr = false
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = SingerAccent)
+                    ) {
+                        Text("Copy Code")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showListenerShareQr = false }) {
+                    Text("Close", color = TextSecondary)
+                }
+            }
+        )
+    }
+
     if (listenerFullscreenLyrics && connectedHostIp != null) {
         val snap = remoteSession
-        val clean = OnlineSongsClient.stripLrcTimestamps(snap?.activeSongLyrics.orEmpty()).trim()
+        val clean = OnlineSongsClient.formatLyricsIntoStanzas(snap?.activeSongLyrics.orEmpty())
         VesperFullscreenLyricsOverlay(
             title = snap?.activeSongTitle ?: "ChoirSync Lyrics",
             subtitle = (snap?.assignedRole ?: preferredRole).uppercase(),
@@ -3288,7 +3437,6 @@ fun ChoirSyncScreen(
                             playbackDurMs = 0
                             onApplyJson(VesperNative.setHostPlayback(false, 0L, 0L))
                         }
-                        if (focusedSongId == song.id) focusedSongId = null
                         onApplyJson(VesperNative.removeChoirSong(song.id))
                         statusBanner = "Removed ${song.title}"
                         songPendingDelete = null

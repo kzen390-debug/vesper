@@ -1013,6 +1013,7 @@ fn handle_tcp_client(
                     "active_song_id": s.active_song_id,
                     "active_song_title": s.active_song_title,
                     "active_song_lyrics": active_song_lyrics,
+                    "pairing_code": s.pairing_code,
                     "is_playing": s.is_playing,
                     "start_at_host_ms": s.start_at_host_ms,
                     "start_position_ms": s.start_position_ms,

@@ -96,8 +96,121 @@ object OnlineSongsClient {
                 return@runCatching fetchLrclibUrl("https://lrclib.net/api/search?q=$combined")
             }
             val encoded = URLEncoder.encode(clean.ifBlank { cleanArtist }, "UTF-8")
-            fetchLrclibUrl("https://lrclib.net/api/search?q=$encoded")
+            val lrclibResults = runCatching {
+                fetchLrclibUrl("https://lrclib.net/api/search?q=$encoded")
+            }.getOrDefault(emptyList())
+            val hymnalResults = runCatching {
+                searchHymnalNet(clean.ifBlank { cleanArtist })
+            }.getOrDefault(emptyList())
+            val merged = mutableListOf<OnlineSongResult>()
+            val seen = HashSet<String>()
+            for (item in (hymnalResults + lrclibResults)) {
+                val k = "${item.title.lowercase()}|${item.plainLyrics.take(48).lowercase()}"
+                if (seen.add(k)) {
+                    merged.add(item.copy(plainLyrics = formatLyricsIntoStanzas(item.plainLyrics)))
+                }
+            }
+            merged
         }
+    }
+
+    internal fun parseHymnalNetHtml(html: String, urlPath: String): OnlineSongResult? {
+        val titleMatch = Regex("<title>([^<]+)</title>", RegexOption.IGNORE_CASE).find(html)
+        val rawTitle = titleMatch?.groupValues?.getOrNull(1)
+            ?.substringBefore("|")
+            ?.substringBefore("\u2013")
+            ?.substringBefore(" - ")
+            ?.trim()
+            .orEmpty()
+        if (rawTitle.isBlank()) return null
+
+        val authorMatch = Regex("""By\s+([^.<"'\n]{2,60})""", RegexOption.IGNORE_CASE)
+            .find(html.take(6000))
+        val author = authorMatch?.groupValues?.getOrNull(1)?.trim().orEmpty().ifBlank { "Christian Hymnal" }
+
+        val stanzaRegex = Regex(
+            """<div\s+class="text-container"[^>]*>(.*?)</div>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+        val stanzas = stanzaRegex.findAll(html).mapNotNull { m ->
+            val block = m.groupValues[1]
+                .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
+                .replace(Regex("""<[^>]+>"""), "")
+                .replace("&nbsp;", " ")
+                .replace("&amp;", "&")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&apos;", "'")
+                .replace("\u2060", "")
+                .replace("\u200C", "")
+                .lines()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .joinToString("\n")
+                .trim()
+            block.takeIf { it.length >= 12 }
+        }.toList()
+
+        if (stanzas.isEmpty()) return null
+        val formatted = stanzas.joinToString("\n\n")
+        return OnlineSongResult(
+            id = "hymnal-${urlPath.hashCode()}",
+            title = rawTitle,
+            artist = author,
+            album = "Hymnal.net",
+            durationSec = 0,
+            plainLyrics = formatted,
+            syncedLyrics = ""
+        )
+    }
+
+    private fun searchHymnalNet(query: String): List<OnlineSongResult> {
+        val clean = query.trim()
+        if (clean.length < 2) return emptyList()
+        val encoded = URLEncoder.encode(clean, "UTF-8").replace("+", "%20")
+        val searchUrl = URL("https://www.hymnal.net/en/search/all/all/$encoded")
+        val conn = (searchUrl.openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 6_000
+            readTimeout = 8_000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "VesperWorship/2.5 (Vesper Android App)")
+            setRequestProperty("Accept", "text/html")
+        }
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            conn.disconnect()
+            return emptyList()
+        }
+        val searchHtml = conn.inputStream.bufferedReader().use { it.readText() }
+        conn.disconnect()
+
+        val hrefRegex = Regex("""href="(/en/hymn/[a-zA-Z0-9/_-]+)"""")
+        val paths = hrefRegex.findAll(searchHtml)
+            .map { it.groupValues[1] }
+            .distinct()
+            .take(4)
+            .toList()
+
+        val results = mutableListOf<OnlineSongResult>()
+        for (path in paths) {
+            runCatching {
+                val pageConn = (URL("https://www.hymnal.net$path").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 5_000
+                    readTimeout = 7_000
+                    instanceFollowRedirects = true
+                    setRequestProperty("User-Agent", "VesperWorship/2.5 (Vesper Android App)")
+                    setRequestProperty("Accept", "text/html")
+                }
+                if (pageConn.responseCode in 200..299) {
+                    val html = pageConn.inputStream.bufferedReader().use { it.readText() }
+                    parseHymnalNetHtml(html, path)?.let { results.add(it) }
+                }
+                pageConn.disconnect()
+            }
+        }
+        return results
     }
 
     /** Cleans common YouTube title noise before querying LRCLIB for matching lyrics. */
@@ -137,10 +250,12 @@ object OnlineSongsClient {
 
     fun stripLrcTimestamps(synced: String): String {
         val regex = Regex("^\\[\\d{1,2}:\\d{2}(?:\\.\\d{1,3})?]\\s*")
-        return synced.lineSequence()
+        return synced.replace("\r\n", "\n")
+            .lineSequence()
             .map { it.trim().replace(regex, "") }
-            .filter { it.isNotEmpty() }
             .joinToString("\n")
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trim()
     }
 
     /**

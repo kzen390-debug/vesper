@@ -125,4 +125,31 @@ class ChoirSyncToolsTest {
         assertNotNull(extracted)
         assertEquals("""{"hello":"world","nested":{"a":1}}""", extracted)
     }
+
+    @Test
+    fun stripLrcTimestamps_preservesParagraphBreaks() {
+        val raw = "[00:01.00]Line one\n[00:04.00]Line two\n\n[00:10.00]Chorus line one\n[00:14.00]Chorus line two"
+        val cleaned = OnlineSongsClient.stripLrcTimestamps(raw)
+        assertTrue("Expected paragraph break preserved, got: $cleaned", cleaned.contains("\n\n"))
+        assertEquals(2, cleaned.split("\n\n").size)
+    }
+
+    @Test
+    fun parseHymnalNetHtml_extractsTitleAuthorAndParagraphStanzas() {
+        val html = """
+            <html><head>
+            <title>Amazing Grace – Hymns 313 | hymnal.net</title>
+            <meta name="description" content="Hymns 313 By John Newton. Amazing grace!" />
+            </head><body>
+            <div data-type="verse"><div class="text-container">Amazing grace! how sweet the sound,<br/>That saved a wretch like me!</div></div>
+            <div data-type="verse"><div class="text-container">'Twas grace that taught my heart to fear,<br/>And grace my fears relieved!</div></div>
+            </body></html>
+        """.trimIndent()
+        val parsed = OnlineSongsClient.parseHymnalNetHtml(html, "/en/hymn/h/313")
+        assertNotNull(parsed)
+        assertEquals("Amazing Grace", parsed!!.title)
+        assertEquals("John Newton", parsed.artist)
+        assertEquals("Hymnal.net", parsed.album)
+        assertEquals(2, parsed.plainLyrics.split("\n\n").size)
+    }
 }
