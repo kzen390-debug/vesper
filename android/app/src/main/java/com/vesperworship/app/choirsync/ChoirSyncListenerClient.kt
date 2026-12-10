@@ -63,7 +63,8 @@ data class RemoteSessionSnapshot(
     val eqEnabled: Boolean = false,
     val eqPreset: String = "Flat",
     val eqBands: List<Float> = listOf(0f, 0f, 0f, 0f, 0f),
-    val partOffsetsMs: Map<String, Long> = emptyMap()
+    val partOffsetsMs: Map<String, Long> = emptyMap(),
+    val syncSeq: Long = 0L
 )
 
 data class ClockSyncResult(
@@ -80,6 +81,37 @@ data class ClockSyncResult(
 }
 
 object ChoirSyncListenerClient {
+
+    @Volatile
+    private var appContext: Context? = null
+
+    fun init(context: Context) {
+        appContext = context.applicationContext
+    }
+
+    /**
+     * Finds the active Android Wi-Fi Network handle so LAN HTTP & UDP traffic stays on Wi-Fi
+     * even when Mobile Data (4G/5G) is enabled on a no-internet church router or hotspot.
+     */
+    private fun findWifiNetwork(context: Context? = appContext): android.net.Network? {
+        val ctx = context ?: return null
+        return runCatching {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return@runCatching null
+            cm.allNetworks.firstOrNull { net ->
+                val caps = cm.getNetworkCapabilities(net)
+                caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+            }
+        }.getOrNull()
+    }
+
+    private fun openLanConnection(url: URL, context: Context? = appContext): HttpURLConnection {
+        val wifiNet = findWifiNetwork(context)
+        if (wifiNet != null) {
+            val bound = runCatching { wifiNet.openConnection(url) as? HttpURLConnection }.getOrNull()
+            if (bound != null) return bound
+        }
+        return url.openConnection() as HttpURLConnection
+    }
 
     /**
      * Restricts cleartext LAN HTTP communication strictly to RFC1918 private networks
@@ -218,6 +250,7 @@ object ChoirSyncListenerClient {
             val nonce = (System.currentTimeMillis() % 1_000_000L).toString()
             val payload = "VESPER_DISCOVER:$nonce".toByteArray(Charsets.UTF_8)
             DatagramSocket().use { sock ->
+                runCatching { findWifiNetwork()?.bindSocket(sock) }
                 sock.broadcast = true
                 sock.soTimeout = 450
                 for (round in 0 until 2) {
@@ -434,7 +467,8 @@ object ChoirSyncListenerClient {
                 url = "http://$hostIp:$port/api/join?id=$qId&name=$qName&role=$qRole&code=$qCode",
                 connectMs = 2_500,
                 readMs = 3_000,
-                authToken = existingToken.ifBlank { null }
+                authToken = existingToken.ifBlank { null },
+                retryOnTransientIo = true
             )
             val j = JSONObject(body)
             JoinHostResult(
@@ -478,9 +512,10 @@ object ChoirSyncListenerClient {
             requireLanHost(hostIp)
             val body = httpGet(
                 url = "http://$hostIp:$port/api/session.json",
-                connectMs = 3_500,
-                readMs = 4_000,
-                authToken = authToken.ifBlank { null }
+                connectMs = 3_000,
+                readMs = 3_500,
+                authToken = authToken.ifBlank { null },
+                retryOnTransientIo = true
             )
             val j = JSONObject(body)
             var assigned = j.optString("assigned_role", "").ifBlank { fallbackRole }
@@ -530,7 +565,8 @@ object ChoirSyncListenerClient {
                             put(k, obj.optLong(k, 0L).coerceIn(0L, 60_000L))
                         }
                     }
-                } ?: emptyMap()
+                } ?: emptyMap(),
+                syncSeq = j.optLong("sync_seq", 0L)
             )
         }
     }
@@ -558,7 +594,7 @@ object ChoirSyncListenerClient {
 
             val partFile = File(tracksDir, "$safeCacheKey.part")
             val encodedTrackId = URLEncoder.encode(track.id, "UTF-8")
-            val conn = (URL("http://$hostIp:$port/api/track/$encodedTrackId").openConnection() as HttpURLConnection).apply {
+            val conn = openLanConnection(URL("http://$hostIp:$port/api/track/$encodedTrackId"), context).apply {
                 connectTimeout = 8_000
                 readTimeout = 25_000
                 setRequestProperty("User-Agent", "Vesper-Singer/2.2")
@@ -618,36 +654,55 @@ object ChoirSyncListenerClient {
         url: String,
         connectMs: Int = 5_000,
         readMs: Int = 6_000,
-        authToken: String? = null
+        authToken: String? = null,
+        retryOnTransientIo: Boolean = false
     ): String {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = connectMs
-            readTimeout = readMs
-            if (!authToken.isNullOrBlank()) {
-                setRequestProperty("Authorization", "Bearer $authToken")
+        val attempts = if (retryOnTransientIo) 2 else 1
+        var lastIo: Throwable? = null
+        for (attempt in 0 until attempts) {
+            try {
+                val conn = openLanConnection(URL(url)).apply {
+                    requestMethod = "GET"
+                    connectTimeout = connectMs
+                    readTimeout = readMs
+                    if (!authToken.isNullOrBlank()) {
+                        setRequestProperty("Authorization", "Bearer $authToken")
+                    }
+                }
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    val errBody = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty()
+                    conn.disconnect()
+                    val errJson = runCatching { JSONObject(errBody) }.getOrNull()
+                    val status = errJson?.optString("status", "").orEmpty()
+                    val errMsg = errJson?.optString("error", "").orEmpty()
+                    if (code == 403 && status.equals("Pending", ignoreCase = true)) {
+                        throw PendingApprovalException(errMsg.ifBlank { "Waiting for host approval" })
+                    }
+                    if ((code == 401 || code == 403) && errMsg.contains("pairing code", ignoreCase = true)) {
+                        throw InvalidPairingCodeException(errMsg)
+                    }
+                    if (code == 401 || code == 403) {
+                        throw UnauthorizedSessionException(errMsg.ifBlank { "HTTP $code" })
+                    }
+                    error(errMsg.ifBlank { "HTTP $code" })
+                }
+                val text = conn.inputStream.bufferedReader().use { it.readText() }
+                conn.disconnect()
+                return text
+            } catch (e: PendingApprovalException) {
+                throw e
+            } catch (e: InvalidPairingCodeException) {
+                throw e
+            } catch (e: UnauthorizedSessionException) {
+                throw e
+            } catch (e: java.io.IOException) {
+                lastIo = e
+                if (attempt + 1 < attempts) {
+                    runCatching { Thread.sleep(110L) }
+                }
             }
         }
-        val code = conn.responseCode
-        if (code !in 200..299) {
-            val errBody = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty()
-            conn.disconnect()
-            val errJson = runCatching { JSONObject(errBody) }.getOrNull()
-            val status = errJson?.optString("status", "").orEmpty()
-            val errMsg = errJson?.optString("error", "").orEmpty()
-            if (code == 403 && status.equals("Pending", ignoreCase = true)) {
-                throw PendingApprovalException(errMsg.ifBlank { "Waiting for host approval" })
-            }
-            if ((code == 401 || code == 403) && errMsg.contains("pairing code", ignoreCase = true)) {
-                throw InvalidPairingCodeException(errMsg)
-            }
-            if (code == 401 || code == 403) {
-                throw UnauthorizedSessionException(errMsg.ifBlank { "HTTP $code" })
-            }
-            error(errMsg.ifBlank { "HTTP $code" })
-        }
-        val text = conn.inputStream.bufferedReader().use { it.readText() }
-        conn.disconnect()
-        return text
+        throw lastIo ?: java.io.IOException("LAN request failed")
     }
 }

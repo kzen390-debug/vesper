@@ -119,6 +119,8 @@ pub struct ChoirSyncSession {
     pub eq_bands: Vec<f32>,
     #[serde(default)]
     pub part_offsets_ms: BTreeMap<String, i64>,
+    #[serde(default)]
+    pub sync_seq: u64,
     pub members: Vec<ChoirMember>,
     pub discovered_hosts: Vec<DiscoveredHost>,
 }
@@ -152,6 +154,7 @@ impl Default for ChoirSyncSession {
             eq_preset: default_eq_preset(),
             eq_bands: default_eq_bands(),
             part_offsets_ms: BTreeMap::new(),
+            sync_seq: 0,
             members: Vec::new(),
             discovered_hosts: Vec::new(),
         }
@@ -1019,6 +1022,7 @@ fn handle_tcp_client(
                     "eq_preset": s.eq_preset,
                     "eq_bands": s.eq_bands,
                     "part_offsets_ms": s.part_offsets_ms,
+                    "sync_seq": s.sync_seq,
                     "members": approved_members,
                     "active_tracks": active_tracks
                 })

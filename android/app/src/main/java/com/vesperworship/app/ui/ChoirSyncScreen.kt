@@ -127,8 +127,20 @@ fun ChoirSyncScreen(
     var partSyncSummary by remember { mutableStateOf<String?>(null) }
     var forceListenerResync by remember { mutableStateOf(false) }
 
-    fun loadPartOffsets(songId: String): Map<String, Long> {
-        val raw = partSyncPrefs.getString("offsets_$songId", null) ?: return emptyMap()
+    LaunchedEffect(Unit) {
+        ChoirSyncListenerClient.init(context)
+    }
+
+    fun songTracksFingerprint(song: ChoirSongUi): String =
+        song.tracks.sortedBy { it.role.lowercase() }.joinToString("|") {
+            "${it.id}:${it.role}:${it.localPath}:${it.sha256}"
+        }
+
+    fun loadPartOffsets(song: ChoirSongUi): Map<String, Long> {
+        val expectedFp = songTracksFingerprint(song)
+        val savedFp = partSyncPrefs.getString("fp_${song.id}", null)
+        if (savedFp != null && savedFp != expectedFp) return emptyMap()
+        val raw = partSyncPrefs.getString("offsets_${song.id}", null) ?: return emptyMap()
         return runCatching {
             val obj = org.json.JSONObject(raw)
             buildMap {
@@ -141,20 +153,53 @@ fun ChoirSyncScreen(
         }.getOrDefault(emptyMap())
     }
 
-    fun saveAndBroadcastPartOffsets(songId: String, offsets: Map<String, Long>) {
+    fun hasValidSavedOffsets(song: ChoirSongUi): Boolean {
+        if (song.tracks.isEmpty()) return false
+        val savedFp = partSyncPrefs.getString("fp_${song.id}", null)
+        if (savedFp != songTracksFingerprint(song)) return false
+        return loadPartOffsets(song).isNotEmpty()
+    }
+
+    fun saveAndBroadcastPartOffsets(song: ChoirSongUi, offsets: Map<String, Long>) {
         val obj = org.json.JSONObject()
         offsets.forEach { (k, v) -> obj.put(k, v.coerceIn(0L, 60_000L)) }
         val jsonStr = obj.toString()
-        partSyncPrefs.edit().putString("offsets_$songId", jsonStr).apply()
+        partSyncPrefs.edit()
+            .putString("offsets_${song.id}", jsonStr)
+            .putString("fp_${song.id}", songTracksFingerprint(song))
+            .apply()
         VesperNative.setChoirPartOffsets(jsonStr)
     }
 
-    fun broadcastSavedOffsetsForSong(songId: String): Map<String, Long> {
-        val saved = loadPartOffsets(songId)
+    fun broadcastSavedOffsetsForSong(song: ChoirSongUi): Map<String, Long> {
+        val saved = loadPartOffsets(song)
         val obj = org.json.JSONObject()
         saved.forEach { (k, v) -> obj.put(k, v) }
         VesperNative.setChoirPartOffsets(obj.toString())
         return saved
+    }
+
+    suspend fun ensureSongAutoSynced(song: ChoirSongUi, force: Boolean = false): Map<String, Long> {
+        if (song.tracks.isEmpty()) return emptyMap()
+        if (!force && hasValidSavedOffsets(song)) {
+            return broadcastSavedOffsetsForSong(song)
+        }
+        isAutoSyncingParts = true
+        autoSyncProgress = "Auto-syncing ${song.tracks.size} part(s)..."
+        return try {
+            val pairs = song.tracks.map { it.role to it.localPath }
+            val result = withContext(Dispatchers.IO) {
+                VesperAudioManager.autoSyncSongParts(pairs) { msg ->
+                    scope.launch { autoSyncProgress = msg }
+                }
+            }
+            saveAndBroadcastPartOffsets(song, result.offsetsMs)
+            partSyncSummary = result.summary
+            result.offsetsMs
+        } finally {
+            autoSyncProgress = null
+            isAutoSyncingParts = false
+        }
     }
     var previewingTrackId by remember { mutableStateOf<String?>(null) }
     var fullscreenHostSong by remember { mutableStateOf<ChoirSongUi?>(null) }
@@ -295,13 +340,17 @@ fun ChoirSyncScreen(
         }
     }
 
-    // Immediate background clock sync on connect + periodic 12s refresh
+    // Immediate background clock sync on connect + quality-guarded periodic 12s refresh
     LaunchedEffect(connectedHostIp, connectedHostPort) {
         val ip = connectedHostIp ?: return@LaunchedEffect
         while (connectedHostIp == ip) {
             ChoirSyncListenerClient.measureClockOffset(ip, connectedHostPort).onSuccess { res ->
-                clockSync = res
-                rttMs = res.rttMs
+                val cur = clockSync
+                val ageMs = if (cur != null) SystemClock.elapsedRealtime() - cur.localElapsedAtSyncMs else Long.MAX_VALUE
+                if (cur == null || res.rttMs <= cur.rttMs + 15L || (ageMs > 45_000L && res.rttMs < 90L)) {
+                    clockSync = res
+                    rttMs = res.rttMs
+                }
             }
             delay(12_000)
         }
@@ -315,6 +364,7 @@ fun ChoirSyncScreen(
         val driftHistory = ArrayDeque<Long>(3)
         var highDriftStreak = 0
         var lastHardSeekAtMs = 0L
+        var lastSyncSeq = -1L
         var lastRemoteEqKey = ""
         val jitterBaseMs = (memberId.hashCode().toLong() and 0x7FFFFFFFL) % 140L
         while (connectedHostIp == ip) {
@@ -355,6 +405,10 @@ fun ChoirSyncScreen(
                         }
                         listenerPlaying = false
                         lastScheduledStartMs = 0L
+                        lastSyncSeq = -1L
+                        singerTrackOnsetMs = 0L
+                        driftHistory.clear()
+                        highDriftStreak = 0
                         lastDriftMs = 0L
                     }
 
@@ -391,17 +445,25 @@ fun ChoirSyncScreen(
                                         cachedTrackPath = path
                                         singerTrackOnsetMs = snap.partOffsetsMs.entries.firstOrNull {
                                             it.key.equals(snap.assignedRole, ignoreCase = true)
-                                        }?.value ?: withContext(Dispatchers.IO) { VesperAudioManager.detectLeadingSilenceMs(path) }
+                                        }?.value ?: withContext(Dispatchers.IO) {
+                                            val det = VesperAudioManager.detectLeadingSilenceMs(path)
+                                            if (det < 1_200L) det else 0L
+                                        }
                                         listenerReadiness = "Ready"
                                         ChoirSyncListenerClient.reportStatus(ip, connectedHostPort, memberId, "Ready", authToken)
                                         if (snap.isPlaying && snap.startAtHostMs > 0L) {
-                                            val hostNow = clockSync?.estimateHostNowMs() ?: System.currentTimeMillis()
                                             val calMs = state.choirSession.calibrationOffsetMs.toLong()
-                                            val musicalPos = (snap.startPositionMs + (hostNow - snap.startAtHostMs) - calMs).coerceAtLeast(0L)
-                                            val targetPos = singerTrackOnsetMs + musicalPos
                                             lastScheduledStartMs = snap.startAtHostMs
+                                            lastSyncSeq = snap.syncSeq
                                             val ok = withContext(Dispatchers.IO) {
-                                                VesperAudioManager.playTrack(path, startPosMs = (targetPos + 40L).toInt()) { listenerPlaying = false }
+                                                VesperAudioManager.playTrackCompensated(
+                                                    localPath = path,
+                                                    computeStartPosMs = {
+                                                        val hostNowAfterPrep = clockSync?.estimateHostNowMs() ?: System.currentTimeMillis()
+                                                        val musicalPos = (snap.startPositionMs + (hostNowAfterPrep - snap.startAtHostMs) - calMs).coerceAtLeast(0L)
+                                                        (singerTrackOnsetMs + musicalPos + 25L).toInt()
+                                                    }
+                                                ) { listenerPlaying = false }
                                             }
                                             if (ok) {
                                                 listenerPlaying = true
@@ -428,6 +490,7 @@ fun ChoirSyncScreen(
                         val path = cachedTrackPath
                         if (path != null) {
                             lastScheduledStartMs = snap.startAtHostMs
+                            lastSyncSeq = snap.syncSeq
                             val waitBeforePrepare = (snap.startAtHostMs - hostNowMs) + calMs
                             val baseStartPos = (singerTrackOnsetMs + snap.startPositionMs).toInt()
                             if (waitBeforePrepare > 120L) {
@@ -448,9 +511,15 @@ fun ChoirSyncScreen(
                                     val ok = if (prewarmed && remainingWait >= -30L) {
                                         VesperAudioManager.startPrewarmed()
                                     } else {
-                                        val catchUpPos = (baseStartPos + (-remainingWait).coerceAtLeast(0L) + 25L).toInt()
                                         withContext(Dispatchers.IO) {
-                                            VesperAudioManager.playTrack(path, startPosMs = catchUpPos) { listenerPlaying = false }
+                                            VesperAudioManager.playTrackCompensated(
+                                                localPath = path,
+                                                computeStartPosMs = {
+                                                    val hn = clockSync?.estimateHostNowMs() ?: System.currentTimeMillis()
+                                                    val elapsed = (hn - snap.startAtHostMs - calMs).coerceAtLeast(0L)
+                                                    (singerTrackOnsetMs + snap.startPositionMs + elapsed + 25L).toInt()
+                                                }
+                                            ) { listenerPlaying = false }
                                         }
                                     }
                                     listenerPlaying = ok
@@ -463,11 +532,16 @@ fun ChoirSyncScreen(
                                     VesperAudioManager.stop()
                                 }
                             } else {
-                                // Already playing or immediate jump: start directly at Host's live musical position + singer onset
-                                val elapsedAfterStart = (hostNowMs - snap.startAtHostMs - calMs).coerceAtLeast(0L)
-                                val targetStartMs = (singerTrackOnsetMs + snap.startPositionMs + elapsedAfterStart + 35L).toInt()
+                                // Already playing or immediate jump: compute seek pos AFTER MediaPlayer.prepare() finishes
                                 val ok = withContext(Dispatchers.IO) {
-                                    VesperAudioManager.playTrack(path, startPosMs = targetStartMs) { listenerPlaying = false }
+                                    VesperAudioManager.playTrackCompensated(
+                                        localPath = path,
+                                        computeStartPosMs = {
+                                            val hn = clockSync?.estimateHostNowMs() ?: System.currentTimeMillis()
+                                            val elapsedAfterStart = (hn - snap.startAtHostMs - calMs).coerceAtLeast(0L)
+                                            (singerTrackOnsetMs + snap.startPositionMs + elapsedAfterStart + 25L).toInt()
+                                        }
+                                    ) { listenerPlaying = false }
                                 }
                                 listenerPlaying = ok
                                 if (ok) {
@@ -478,10 +552,11 @@ fun ChoirSyncScreen(
                             }
                         }
                     } else if (snap.isPlaying && listenerPlaying && snap.startAtHostMs > 0L && VesperAudioManager.isPlaying()) {
-                        // Continuous proportional phase-lock + instant snap on Host seek / Re-Sync All / Singer Re-Sync
-                        val hostResynced = (snap.startAtHostMs != lastScheduledStartMs) || forceListenerResync
+                        // Smooth PLL during steady 2s heartbeats; instant snap ONLY on real Host seek / Re-Sync All / Auto-Sync / Singer Re-Sync
+                        val hostResynced = (lastSyncSeq >= 0L && snap.syncSeq != lastSyncSeq) || forceListenerResync
+                        if (lastSyncSeq != snap.syncSeq) lastSyncSeq = snap.syncSeq
+                        lastScheduledStartMs = snap.startAtHostMs
                         if (hostResynced) {
-                            lastScheduledStartMs = snap.startAtHostMs
                             forceListenerResync = false
                             driftHistory.clear()
                             highDriftStreak = 0
@@ -505,15 +580,15 @@ fun ChoirSyncScreen(
                         val nowMonoMs = SystemClock.elapsedRealtime()
                         if (dur > 0 && expectedPosMs < dur - 250L) {
                             when {
-                                hostResynced && abs(rawDriftMs) > 25L -> {
+                                hostResynced && abs(rawDriftMs) > 28L -> {
                                     VesperAudioManager.resetPlaybackSpeed()
                                     VesperAudioManager.seekTo((expectedPosMs + 25L).toInt())
                                     lastHardSeekAtMs = nowMonoMs
                                     driftHistory.clear()
                                 }
-                                abs(driftMs) > 220L -> {
+                                abs(driftMs) > 350L -> {
                                     highDriftStreak++
-                                    if (highDriftStreak >= 2 && (nowMonoMs - lastHardSeekAtMs) >= 2500L) {
+                                    if (highDriftStreak >= 2 && (nowMonoMs - lastHardSeekAtMs) >= 3500L) {
                                         VesperAudioManager.resetPlaybackSpeed()
                                         VesperAudioManager.seekTo((expectedPosMs + 30L).toInt())
                                         lastHardSeekAtMs = nowMonoMs
@@ -527,9 +602,9 @@ fun ChoirSyncScreen(
                                     highDriftStreak = 0
                                     VesperAudioManager.setPlaybackSpeed(if (driftMs > 0L) 1.04f else 0.96f)
                                 }
-                                abs(driftMs) > 24L -> {
+                                abs(driftMs) > 18L -> {
                                     highDriftStreak = 0
-                                    val nudge = (driftMs.toFloat() / 2800f).coerceIn(-0.03f, 0.03f)
+                                    val nudge = (driftMs.toFloat() / 2400f).coerceIn(-0.03f, 0.03f)
                                     VesperAudioManager.setPlaybackSpeed(1.0f + nudge)
                                 }
                                 else -> {
@@ -734,6 +809,15 @@ fun ChoirSyncScreen(
             val activeMonitorTrack = activeSong?.tracks?.firstOrNull { it.role.equals(hostMonitorRole, ignoreCase = true) }
                 ?: activeSong?.tracks?.firstOrNull()
 
+            val activeSongFp = activeSong?.let { songTracksFingerprint(it) } ?: ""
+            LaunchedEffect(activeSong?.id, activeSongFp, isHosting) {
+                val song = activeSong ?: return@LaunchedEffect
+                partSyncSummary = null
+                if (song.tracks.isNotEmpty() && !isAutoSyncingParts) {
+                    ensureSongAutoSynced(song, force = false)
+                }
+            }
+
             LaunchedEffect(activeSong?.id, activeMonitorTrack?.localPath, hostSyncPlaying) {
                 if (!hostSyncPlaying && !VesperAudioManager.isLoaded()) {
                     val path = activeMonitorTrack?.localPath.orEmpty()
@@ -769,13 +853,11 @@ fun ChoirSyncScreen(
                 hostPaused = false
                 statusBanner = "Syncing ${song.title} (${track.role})..."
                 hostSyncJob = scope.launch {
-                    // 1) Use auto-synced part offsets if available, else trim leading silence (up to 15s)
-                    val savedOffsets = broadcastSavedOffsetsForSong(song.id)
+                    // 1) Automatically ensure all parts are aligned & intro silence trimmed before playback starts
+                    val savedOffsets = ensureSongAutoSynced(song, force = false)
                     val onsetMs = savedOffsets.entries.firstOrNull {
                         it.key.equals(track.role, ignoreCase = true)
-                    }?.value ?: withContext(Dispatchers.IO) {
-                        VesperAudioManager.detectLeadingSilenceMs(track.localPath)
-                    }
+                    }?.value ?: 0L
                     hostTrackOnsetMs = onsetMs
                     val targetHostStartPos = (onsetMs + startMusicalPosMs).toInt()
                     val prewarmed = withContext(Dispatchers.IO) {
@@ -788,12 +870,11 @@ fun ChoirSyncScreen(
                     val startAt = System.currentTimeMillis() + leadTimeMs
                     onApplyJson(VesperNative.setHostPlayback(true, startAt, startMusicalPosMs))
 
-                    val wait = startAt - System.currentTimeMillis()
-                    if (wait > 12L) delay(wait - 6L)
-                    if (wait > 0L) {
-                        val deadline = SystemClock.elapsedRealtime() + wait.coerceAtMost(12L)
-                        while (SystemClock.elapsedRealtime() < deadline) { /* precision launch */ }
-                    }
+                    val initialWait = (startAt - System.currentTimeMillis()).coerceAtLeast(0L)
+                    val targetMono = SystemClock.elapsedRealtime() + initialWait
+                    val sleepMs = (targetMono - SystemClock.elapsedRealtime() - 6L).coerceAtLeast(0L)
+                    if (sleepMs > 0L) delay(sleepMs)
+                    while (SystemClock.elapsedRealtime() < targetMono) { /* precision launch */ }
                     val ok = if (prewarmed) {
                         VesperAudioManager.startPrewarmed()
                     } else {
@@ -1566,7 +1647,7 @@ fun ChoirSyncScreen(
                                                     VesperPillChip(label = "Re-Sync All", selected = true, accent = ChoirCobalt) {
                                                         val song = activeSong
                                                         if (song != null) {
-                                                            val savedOffsets = broadcastSavedOffsetsForSong(song.id)
+                                                            val savedOffsets = broadcastSavedOffsetsForSong(song)
                                                             val currentTrack = song.tracks.firstOrNull { it.role.equals(hostMonitorRole, ignoreCase = true) }
                                                                 ?: song.tracks.firstOrNull()
                                                             if (currentTrack != null) {
@@ -1598,7 +1679,7 @@ fun ChoirSyncScreen(
                                                                     scope.launch { autoSyncProgress = msg }
                                                                 }
                                                             }
-                                                            saveAndBroadcastPartOffsets(song.id, result.offsetsMs)
+                                                            saveAndBroadcastPartOffsets(song, result.offsetsMs)
                                                             partSyncSummary = result.summary
                                                             autoSyncProgress = null
                                                             isAutoSyncingParts = false
@@ -1632,7 +1713,7 @@ fun ChoirSyncScreen(
                                                     }
                                                 }
                                                 val savedSummaryText = partSyncSummary ?: activeSong?.let { s ->
-                                                    val saved = loadPartOffsets(s.id)
+                                                    val saved = loadPartOffsets(s)
                                                     if (saved.isNotEmpty()) {
                                                         "Synced: " + saved.entries.joinToString(" • ") { (r, ms) -> "$r ${String.format("%.2fs", ms / 1000.0)}" }
                                                     } else null
@@ -2281,6 +2362,7 @@ fun ChoirSyncScreen(
                                         )
                                         OutlinedButton(
                                             onClick = {
+                                                forceListenerResync = true
                                                 val ip = connectedHostIp ?: return@OutlinedButton
                                                 scope.launch {
                                                     ChoirSyncListenerClient.measureClockOffset(ip, connectedHostPort).onSuccess { csRes ->

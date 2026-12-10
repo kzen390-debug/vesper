@@ -278,6 +278,58 @@ object VesperAudioManager {
         return startPrewarmed()
     }
 
+    /**
+     * Prepares the track first, then evaluates [computeStartPosMs] AFTER MediaPlayer.prepare()
+     * completes so MP3/M4A decode/prepare latency (150-500ms) never causes a late start.
+     */
+    fun playTrackCompensated(
+        localPath: String,
+        computeStartPosMs: () -> Int,
+        onCompletion: () -> Unit
+    ): Boolean {
+        return runCatching {
+            releasePrewarmed()
+            val myGen = playbackGeneration.incrementAndGet()
+            val eff = if (muted) 0f else volume
+            val mp = MediaPlayer()
+            try {
+                mp.apply {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    setDataSource(localPath)
+                    setOnCompletionListener {
+                        if (playbackGeneration.get() == myGen) {
+                            onCompletion()
+                        }
+                    }
+                    prepare()
+                    setVolume(eff, eff)
+                    val targetPos = computeStartPosMs().coerceAtLeast(0)
+                    if (targetPos > 0 && targetPos < duration) {
+                        seekAccurate(this, targetPos)
+                    }
+                }
+            } catch (t: Throwable) {
+                runCatching { mp.release() }
+                throw t
+            }
+            runCatching {
+                player?.stop()
+                player?.release()
+            }
+            currentSpeed = 1.0f
+            mp.start()
+            player = mp
+            currentPath = localPath
+            attachEqualizerTo(mp)
+            true
+        }.getOrDefault(false)
+    }
+
     fun setPlaybackSpeed(speed: Float) {
         val clamped = speed.coerceIn(0.94f, 1.06f)
         if (kotlin.math.abs(clamped - currentSpeed) < 0.004f) return
@@ -787,7 +839,7 @@ object VesperAudioManager {
         }
 
         onProgress("Analyzing reference waveform ($refRole)...")
-        val refEnv = extractEnvelope10ms(refPath, maxDurationSec = 45)
+        val refEnv = extractEnvelope10ms(refPath, maxDurationSec = 60)
         val rawStarts = linkedMapOf<String, Long>()
         val confidences = linkedMapOf<String, Float>()
         rawStarts[refRole] = refOnsetMs
@@ -796,15 +848,15 @@ object VesperAudioManager {
         for ((role, path) in tracks) {
             if (role == refRole) continue
             onProgress("Syncing $role against $refRole...")
-            val partEnv = extractEnvelope10ms(path, maxDurationSec = 45)
+            val partEnv = extractEnvelope10ms(path, maxDurationSec = 60)
             val (lagMs, corr) = computeCrossCorrelationLagMs(refEnv, partEnv, maxLagMs = 15_000)
             confidences[role] = corr
             if (corr >= 0.14f) {
                 rawStarts[role] = refOnsetMs + lagMs
             } else {
-                // Low-correlation fallback: trim short leading silence if present
-                val partOnset = detectLeadingSilenceMs(path)
-                rawStarts[role] = if (partOnset < 6_000L) partOnset else refOnsetMs
+                // Low-correlation fallback: preserve shared timeline with reference track
+                // (never trim independent vocal silence after an instrumental intro!)
+                rawStarts[role] = refOnsetMs
             }
         }
 

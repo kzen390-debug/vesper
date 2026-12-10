@@ -515,8 +515,11 @@ pub extern "system" fn Java_com_vesperworship_app_nativebridge_VesperNative_setH
         s.active_song_id = sid;
         s.active_song_title = st;
         s.is_playing = false;
+        s.start_at_host_ms = 0;
         s.start_position_ms = 0;
-        s.manifest_rev += 1;
+        s.part_offsets_ms.clear();
+        s.manifest_rev = s.manifest_rev.saturating_add(1);
+        s.sync_seq = s.sync_seq.saturating_add(1);
         for m in &mut s.members {
             m.readiness = MemberReadiness::Assigned;
         }
@@ -534,9 +537,18 @@ pub extern "system" fn Java_com_vesperworship_app_nativebridge_VesperNative_setH
     pos_ms: jlong,
 ) -> jstring {
     if let Ok(mut s) = get_choir_session().lock() {
-        s.is_playing = playing != 0;
-        s.start_at_host_ms = start_at_ms.max(0) as u64;
-        s.start_position_ms = pos_ms.max(0) as u64;
+        let now_playing = playing != 0;
+        let new_start = start_at_ms.max(0) as u64;
+        let new_pos = pos_ms.max(0) as u64;
+        let prev_origin = s.start_at_host_ms as i128 - s.start_position_ms as i128;
+        let new_origin = new_start as i128 - new_pos as i128;
+        let jumped = now_playing && s.is_playing && (new_origin - prev_origin).abs() > 180;
+        if now_playing != s.is_playing || jumped {
+            s.sync_seq = s.sync_seq.saturating_add(1);
+        }
+        s.is_playing = now_playing;
+        s.start_at_host_ms = new_start;
+        s.start_position_ms = new_pos;
     }
     let json = state_json(&get_engine());
     ret_str(&mut env, &json)
@@ -632,6 +644,7 @@ pub extern "system" fn Java_com_vesperworship_app_nativebridge_VesperNative_setC
             .map(|(k, v)| (k, v.clamp(0, 60_000)))
             .collect();
         s.manifest_rev = s.manifest_rev.saturating_add(1);
+        s.sync_seq = s.sync_seq.saturating_add(1);
     }
     let json = state_json(&get_engine());
     ret_str(&mut env, &json)
