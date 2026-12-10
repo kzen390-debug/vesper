@@ -159,7 +159,7 @@ private val VESPER_TUTORIAL_TOPICS = listOf(
         steps = listOf(
             TutorialStep(
                 title = "Browse & Import YouTube Videos Online",
-                description = "Inside Import Audio → YouTube, type any song or vocal part (like "Amazing Grace Soprano") or tap the quick Search chip to browse YouTube results directly in-app and import in one tap.",
+                description = "Inside Import Audio → YouTube, type any song or vocal part (like 'Amazing Grace Soprano') or tap the quick Search chip to browse YouTube results directly in-app and import in one tap.",
                 tip = "You can still paste a YouTube URL or Video ID in the same bar, or switch to File / URL for local MP3/M4A/WAV files.",
                 visual = TutorialVisualKind.LIBRARY_AUDIO_COLLAPSE
             ),

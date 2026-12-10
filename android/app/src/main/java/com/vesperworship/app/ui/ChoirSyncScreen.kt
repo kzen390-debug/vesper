@@ -2581,7 +2581,7 @@ fun ChoirSyncScreen(
                     .onSuccess { results ->
                         ytSearchResults = results
                         if (results.isEmpty()) {
-                            ytSearchError = "No YouTube videos found for "$q". Try adding the artist or part name."
+                            ytSearchError = "No YouTube videos found for '$q'. Try adding the artist or part name."
                         }
                     }
                     .onFailure { err ->
