@@ -57,7 +57,6 @@ import com.vesperworship.app.ui.theme.TextPrimary
 import com.vesperworship.app.ui.theme.TextSecondary
 import com.vesperworship.app.ui.theme.VesperTheme
 import com.vesperworship.app.updater.LocalApkShareServer
-import com.vesperworship.app.updater.ReleaseInfo
 import com.vesperworship.app.updater.VesperUpdater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -162,16 +161,13 @@ private fun VesperAppShell(
     hasExternalDisplay: () -> Boolean
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var route by remember { mutableStateOf(VesperRoute.HOME) }
     var choirInitialMode by remember { mutableStateOf("HOST") }
     var worshipInitialTab by remember { mutableIntStateOf(0) }
     var uiState by remember { mutableStateOf(VesperUiState()) }
     var engineReady by remember { mutableStateOf(false) }
     var showSplash by remember { mutableStateOf(true) }
-    var updateInfo by remember { mutableStateOf<ReleaseInfo?>(null) }
-    var updateStatus by remember { mutableStateOf("Tap Check Now to check for Vesper updates.") }
-    var downloadProgress by remember { mutableStateOf<Float?>(null) }
+    val updateUiState by VesperUpdater.uiState.collectAsState()
 
     fun applyJson(raw: String) {
         val parsed = parseState(raw)
@@ -193,10 +189,7 @@ private fun VesperAppShell(
 
     LaunchedEffect(engineReady) {
         if (!engineReady) return@LaunchedEffect
-        VesperUpdater.checkForUpdate().onSuccess { rel ->
-            updateInfo = rel
-            updateStatus = if (rel.isNewer) "New version ${rel.tagName} available." else "You are on the latest version (v${BuildConfig.VERSION_NAME})."
-        }
+        VesperUpdater.startCheckIfNeeded()
     }
 
     // Prevent system back button from unexpectedly closing the app from sub-screens
@@ -223,9 +216,9 @@ private fun VesperAppShell(
                 VesperRoute.HOME -> VesperHomeScreen(
                     state = uiState,
                     hasExternalDisplay = hasExternalDisplay(),
-                    updateInfo = updateInfo,
-                    updateStatus = updateStatus,
-                    downloadProgress = downloadProgress,
+                    updateInfo = updateUiState.info,
+                    updateStatus = updateUiState.status,
+                    downloadProgress = updateUiState.downloadProgress,
                     onOpenChoirSync = { mode ->
                         choirInitialMode = mode
                         route = if (mode == "LISTENER") VesperRoute.CHOIR_SINGER else VesperRoute.CHOIR_HOST
@@ -235,33 +228,8 @@ private fun VesperAppShell(
                         route = VesperRoute.WORSHIP_PRESENT
                     },
                     onOpenLibrary = { route = VesperRoute.LIBRARY },
-                    onCheckUpdate = {
-                        scope.launch {
-                            updateStatus = "Checking for updates..."
-                            VesperUpdater.checkForUpdate()
-                                .onSuccess { rel ->
-                                    updateInfo = rel
-                                    updateStatus = if (rel.isNewer) "New version ${rel.tagName} ready to install." else "Up to date (v${BuildConfig.VERSION_NAME})."
-                                }
-                                .onFailure { updateStatus = "Check failed: ${it.message}" }
-                        }
-                    },
-                    onDownloadUpdate = { rel ->
-                        if (downloadProgress != null) return@VesperHomeScreen
-                        scope.launch {
-                            downloadProgress = 0f
-                            updateStatus = "Downloading ${rel.apkName}..."
-                            VesperUpdater.downloadAndInstall(context, rel) { downloadProgress = it }
-                                .onSuccess {
-                                    downloadProgress = null
-                                    updateStatus = "Installer opened for ${rel.tagName}."
-                                }
-                                .onFailure {
-                                    downloadProgress = null
-                                    updateStatus = "Download failed: ${it.message}"
-                                }
-                        }
-                    }
+                    onCheckUpdate = { VesperUpdater.startCheck(force = true) },
+                    onDownloadUpdate = { rel -> VesperUpdater.startDownloadAndInstall(context, rel) }
                 )
 
                 VesperRoute.CHOIR_HOST -> ChoirSyncScreen(

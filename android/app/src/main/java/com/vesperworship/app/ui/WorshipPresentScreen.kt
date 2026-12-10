@@ -2911,7 +2911,8 @@ private fun ThemesOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
 @Composable
 private fun MoreOperatorTab(state: VesperUiState, hasExternalDisplay: Boolean, onApply: (String) -> Unit) {
     val clipboard = LocalClipboardManager.current
-    val lanIp = remember { wifiOrHotspotLanIp() }
+    val wpContext = LocalContext.current
+    val lanIp = remember { wifiOrHotspotLanIp(wpContext) }
     val lanUrl = if (state.lanToken.isNotBlank()) "http://$lanIp:${state.lanPort}/?token=${state.lanToken}" else "http://$lanIp:${state.lanPort}"
     var copied by remember { mutableStateOf(false) }
     var noteTitle by remember(state.noteTitle) { mutableStateOf(state.noteTitle) }

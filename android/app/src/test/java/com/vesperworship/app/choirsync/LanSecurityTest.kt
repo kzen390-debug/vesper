@@ -1,6 +1,9 @@
 package com.vesperworship.app.choirsync
 
+import com.vesperworship.app.model.isAllowedLanInterfaceName
+import com.vesperworship.app.model.isHotspotInterfaceName
 import com.vesperworship.app.model.isValidPrivateLanIp
+import com.vesperworship.app.model.lanInterfacePriority
 import com.vesperworship.app.updater.LocalApkShareServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -123,6 +126,41 @@ class LanSecurityTest {
             LocalApkShareServer.stop()
             tmpApk.delete()
         }
+    }
+
+    @Test
+    fun lanInterfaceAllowlistRejects5gCellularAndPrioritizesHotspot() {
+        // 5G / LTE / CLAT / IMS / VPN interfaces must NEVER be selected for QR or LAN discovery
+        assertFalse(isAllowedLanInterfaceName("rmnet_data0"))
+        assertFalse(isAllowedLanInterfaceName("r_rmnet_data1"))
+        assertFalse(isAllowedLanInterfaceName("v4-rmnet_data0"))
+        assertFalse(isAllowedLanInterfaceName("v4-ccmni0"))
+        assertFalse(isAllowedLanInterfaceName("ccmni1"))
+        assertFalse(isAllowedLanInterfaceName("seth_lte0"))
+        assertFalse(isAllowedLanInterfaceName("wwan0"))
+        assertFalse(isAllowedLanInterfaceName("uwlan0"))
+        assertFalse(isAllowedLanInterfaceName("tun0"))
+        assertFalse(isAllowedLanInterfaceName("ipsec0"))
+        assertFalse(isAllowedLanInterfaceName("p2p-wlan0-0"))
+
+        // Real Wi-Fi & Hotspot interfaces are allowed
+        assertTrue(isAllowedLanInterfaceName("wlan0"))
+        assertTrue(isAllowedLanInterfaceName("wlan1"))
+        assertTrue(isAllowedLanInterfaceName("wlan2"))
+        assertTrue(isAllowedLanInterfaceName("swlan0"))
+        assertTrue(isAllowedLanInterfaceName("ap0"))
+        assertTrue(isAllowedLanInterfaceName("ap_br_wlan2"))
+        assertTrue(isAllowedLanInterfaceName("softap0"))
+        assertTrue(isAllowedLanInterfaceName("eth0"))
+
+        // Hotspot AP interfaces (including dual-STA+AP wlan1/wlan2) rank ahead of client wlan0
+        assertTrue(isHotspotInterfaceName("swlan0"))
+        assertTrue(isHotspotInterfaceName("ap0"))
+        assertTrue(isHotspotInterfaceName("wlan1"))
+        assertTrue(isHotspotInterfaceName("wlan2"))
+        assertFalse(isHotspotInterfaceName("wlan0"))
+        assertTrue(lanInterfacePriority("wlan1") < lanInterfacePriority("wlan0"))
+        assertTrue(lanInterfacePriority("swlan0") < lanInterfacePriority("wlan0"))
     }
 
     @Test

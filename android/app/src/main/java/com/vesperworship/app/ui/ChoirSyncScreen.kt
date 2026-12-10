@@ -296,11 +296,22 @@ fun ChoirSyncScreen(
         isScanningWifi = true
         if (!silent) statusBanner = "Scanning 2.4 GHz & 5 GHz Wi-Fi / Hotspot for ChoirSync Host..."
         return try {
-            val directedUdpHosts = ChoirSyncListenerClient.withMulticastLock(context) {
-                ChoirSyncListenerClient.discoverUdpDirectedHosts(18764)
+            // Run directed/unicast UDP AND direct Hotspot/Gateway HTTP probe together so
+            // a phone hosting BOTH Mobile Hotspot and ChoirSync is discovered immediately.
+            val (directedUdpHosts, gatewayHosts) = kotlinx.coroutines.coroutineScope {
+                val udpDef = kotlinx.coroutines.async {
+                    ChoirSyncListenerClient.withMulticastLock(context) {
+                        ChoirSyncListenerClient.discoverUdpDirectedHosts(18764, context)
+                    }
+                }
+                val gwDef = kotlinx.coroutines.async {
+                    ChoirSyncListenerClient.probeGatewayHosts(18765, context)
+                }
+                udpDef.await() to gwDef.await()
             }
-            val httpHosts = if (directedUdpHosts.isNotEmpty()) {
-                directedUdpHosts
+            val fastHits = (gatewayHosts + directedUdpHosts).distinctBy { it.hostIp }
+            val httpHosts = if (fastHits.isNotEmpty()) {
+                fastHits
             } else {
                 ChoirSyncListenerClient.scanLanSubnetForHosts(18765, context)
             }
@@ -1411,7 +1422,7 @@ fun ChoirSyncScreen(
                                         Text("Connected Singers (${members.size})", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
                                         if (state.choirSession.pairingCode.isNotBlank()) {
                                             val hostLanIp = remember(isHosting, state.choirSession.pairingCode) {
-                                                wifiOrHotspotLanIp()
+                                                wifiOrHotspotLanIp(context)
                                             }
                                             val hasValidLanIp = isValidPrivateLanIp(hostLanIp)
                                             val qrJoinUrl = if (hasValidLanIp) {
@@ -2774,7 +2785,7 @@ fun ChoirSyncScreen(
     }
 
     if (showEnlargedHostQr && state.choirSession.pairingCode.isNotBlank()) {
-        val hostLanIp = wifiOrHotspotLanIp()
+        val hostLanIp = wifiOrHotspotLanIp(context)
         val qrJoinUrl = if (isValidPrivateLanIp(hostLanIp)) {
             "vesper://choirsync?host=$hostLanIp&port=${state.choirSession.hostPort}&code=${state.choirSession.pairingCode}"
         } else ""

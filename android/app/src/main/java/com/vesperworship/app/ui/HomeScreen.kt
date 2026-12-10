@@ -54,7 +54,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.vesperworship.app.BuildConfig
+import com.vesperworship.app.model.LanInterfaceCandidate
 import com.vesperworship.app.model.VesperUiState
+import com.vesperworship.app.model.allWifiAndHotspotLanCandidates
 import com.vesperworship.app.ui.theme.*
 import com.vesperworship.app.updater.LocalApkShareServer
 import com.vesperworship.app.updater.ReleaseInfo
@@ -533,17 +535,31 @@ fun VesperHomeScreen(
             },
             confirmButton = {
                 if (updateInfo != null && updateInfo.apkUrl.isNotBlank()) {
+                    val isBusy = downloadProgress != null
                     Button(
                         onClick = { onDownloadUpdate(updateInfo) },
+                        enabled = !isBusy,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = ChampagneGold,
-                            contentColor = StudioObsidian
+                            contentColor = StudioObsidian,
+                            disabledContainerColor = ChampagneGold.copy(alpha = 0.35f),
+                            disabledContentColor = StudioObsidian.copy(alpha = 0.7f)
                         )
                     ) {
-                        Text(if (updateInfo.isNewer) "Install ${updateInfo.tagName}" else "Reinstall ${updateInfo.tagName}")
+                        Text(
+                            if (isBusy) {
+                                "Downloading ${(downloadProgress!! * 100f).toInt().coerceIn(0, 100)}%"
+                            } else if (updateInfo.isNewer) {
+                                "Install ${updateInfo.tagName}"
+                            } else {
+                                "Reinstall ${updateInfo.tagName}"
+                            }
+                        )
                     }
                 } else {
-                    TextButton(onClick = onCheckUpdate) { Text("Check Now", color = ChampagneGold) }
+                    TextButton(onClick = onCheckUpdate, enabled = downloadProgress == null) {
+                        Text("Check Now", color = ChampagneGold)
+                    }
                 }
             },
             dismissButton = {
@@ -1202,12 +1218,17 @@ private fun OfflineShareQrDialog(
     var shareUrl by remember { mutableStateOf<String?>(null) }
     var startError by remember { mutableStateOf<String?>(null) }
     var sessionInfo by remember { mutableStateOf<com.vesperworship.app.updater.ShareSessionInfo?>(null) }
+    var lanCandidates by remember { mutableStateOf<List<LanInterfaceCandidate>>(emptyList()) }
+    var selectedLanIp by remember { mutableStateOf<String?>(null) }
     var copied by remember { mutableStateOf(false) }
     var refreshTrigger by remember { mutableIntStateOf(0) }
 
-    DisposableEffect(refreshTrigger) {
+    DisposableEffect(refreshTrigger, selectedLanIp) {
         copied = false
-        val started = LocalApkShareServer.start(context)
+        val candidates = allWifiAndHotspotLanCandidates(context)
+        lanCandidates = candidates
+        val effectiveIp = selectedLanIp?.takeIf { ip -> candidates.any { it.ip == ip } } ?: candidates.firstOrNull()?.ip
+        val started = LocalApkShareServer.start(context, preferredLanIp = effectiveIp)
         shareUrl = started
         startError = LocalApkShareServer.lastStartError
         sessionInfo = LocalApkShareServer.currentSessionInfo()
@@ -1251,14 +1272,38 @@ private fun OfflineShareQrDialog(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (lanCandidates.size > 1) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+                    ) {
+                        lanCandidates.take(2).forEach { cand ->
+                            val isSelected = (sessionInfo?.lanIp ?: lanCandidates.first().ip) == cand.ip
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = if (isSelected) ChoirCobalt.copy(alpha = 0.24f) else Color(0x99161E2B),
+                                border = BorderStroke(1.dp, if (isSelected) ChoirCobalt else Color.White.copy(alpha = 0.14f)),
+                                modifier = Modifier.clickable { selectedLanIp = cand.ip }
+                            ) {
+                                Text(
+                                    "${cand.label} · ${cand.ip}",
+                                    color = if (isSelected) TextPrimary else TextSecondary,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
                 val url = shareUrl
                 if (url != null) {
                     VesperQrCodeBox(content = url, size = 196.dp)
                     Text(
-                        "Connect another phone to the same Wi-Fi or your Mobile Hotspot, then scan this QR code with their camera to download Vesper directly — no internet needed.",
+                        "Connect the other phone to the same Wi-Fi or your Mobile Hotspot, then scan this QR code with their camera to download Vesper directly. On 5G phones, if the page doesn't load, briefly pause Mobile Data on the receiving phone so its browser stays on Wi-Fi/Hotspot.",
                         color = TextSecondary,
-                        fontSize = 12.5.sp,
-                        lineHeight = 18.sp,
+                        fontSize = 12.sp,
+                        lineHeight = 17.5.sp,
                         textAlign = TextAlign.Center
                     )
                     Row(

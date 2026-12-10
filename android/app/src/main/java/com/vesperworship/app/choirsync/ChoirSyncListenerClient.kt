@@ -10,6 +10,8 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import com.vesperworship.app.model.DiscoveredHostUi
+import com.vesperworship.app.model.isAllowedLanInterfaceName
+import com.vesperworship.app.model.lanInterfacePriority
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -97,18 +99,27 @@ object ChoirSyncListenerClient {
         val ctx = context ?: return null
         return runCatching {
             val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return@runCatching null
-            cm.allNetworks.firstOrNull { net ->
+            val wifiNets = cm.allNetworks.filter { net ->
                 val caps = cm.getNetworkCapabilities(net)
-                caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                caps != null &&
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
             }
+            wifiNets.firstOrNull()
         }.getOrNull()
     }
 
-    private fun openLanConnection(url: URL, context: Context? = appContext): HttpURLConnection {
-        val wifiNet = findWifiNetwork(context)
-        if (wifiNet != null) {
-            val bound = runCatching { wifiNet.openConnection(url) as? HttpURLConnection }.getOrNull()
-            if (bound != null) return bound
+    private fun openLanConnection(
+        url: URL,
+        context: Context? = appContext,
+        preferWifiBinding: Boolean = true
+    ): HttpURLConnection {
+        if (preferWifiBinding) {
+            val wifiNet = findWifiNetwork(context)
+            if (wifiNet != null) {
+                val bound = runCatching { wifiNet.openConnection(url) as? HttpURLConnection }.getOrNull()
+                if (bound != null) return bound
+            }
         }
         return url.openConnection() as HttpURLConnection
     }
@@ -223,15 +234,24 @@ object ChoirSyncListenerClient {
      * interface's directed subnet broadcast (e.g. 192.168.x.255) so 5 GHz routers
      * and 5 GHz Android Hotspots that filter global broadcast still reply immediately.
      */
-    suspend fun discoverUdpDirectedHosts(udpPort: Int = 18764): List<DiscoveredHostUi> = withContext(Dispatchers.IO) {
+    suspend fun discoverUdpDirectedHosts(
+        udpPort: Int = 18764,
+        context: Context? = appContext
+    ): List<DiscoveredHostUi> = withContext(Dispatchers.IO) {
         val found = mutableListOf<DiscoveredHostUi>()
         runCatching {
-            val targets = linkedSetOf("255.255.255.255")
+            val targets = linkedSetOf<String>()
+            // 1. Direct UNICAST to Wi-Fi Gateway / Hotspot AP / DHCP / DNS IPs first!
+            // Android Mobile Hotspots (SoftAP) frequently drop client-sent 255.255.255.255 broadcasts
+            // before they reach the Hotspot phone's userspace, whereas unicast to the AP IP always arrives.
+            if (context != null) {
+                collectWifiGatewayIps(context).forEach { targets.add(it) }
+            }
+            targets.add("255.255.255.255")
             val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
             for (ni in interfaces) {
                 if (!ni.isUp || ni.isLoopback) continue
-                val n = ni.name.lowercase()
-                if (n.startsWith("rmnet") || n.startsWith("ccmni") || n.startsWith("tun") || n.startsWith("dummy")) continue
+                if (!isAllowedLanInterfaceName(ni.name)) continue
                 for (ia in ni.interfaceAddresses) {
                     val bcast = ia.broadcast
                     if (bcast is Inet4Address) {
@@ -250,7 +270,7 @@ object ChoirSyncListenerClient {
             val nonce = (System.currentTimeMillis() % 1_000_000L).toString()
             val payload = "VESPER_DISCOVER:$nonce".toByteArray(Charsets.UTF_8)
             DatagramSocket().use { sock ->
-                runCatching { findWifiNetwork()?.bindSocket(sock) }
+                runCatching { findWifiNetwork(context)?.bindSocket(sock) }
                 sock.broadcast = true
                 sock.soTimeout = 450
                 for (round in 0 until 2) {
@@ -314,12 +334,30 @@ object ChoirSyncListenerClient {
      * Fast parallel LAN & Hotspot HTTP host scanner using the unauthenticated minimal
      * `/api/discover` endpoint (no session data, lyrics, or members exposed).
      */
-    suspend fun scanLanSubnetForHosts(port: Int = 18765, context: Context? = null): List<DiscoveredHostUi> = withContext(Dispatchers.IO) {
-        val localIps = collectPrivateIpv4Addresses(context)
-        val candidateIps = linkedSetOf<String>()
-        if (context != null) {
-            collectWifiGatewayIps(context).forEach { candidateIps.add(it) }
+    /**
+     * Fast direct HTTP probe against the Wi-Fi Gateway / Mobile Hotspot AP / DHCP / DNS IPs.
+     * Essential when the Hotspot phone is also the ChoirSync Host (Android 11–15 SoftAP assigns
+     * a randomized IP like 192.168.147.213 and often drops client-sent UDP broadcasts).
+     */
+    suspend fun probeGatewayHosts(port: Int = 18765, context: Context? = appContext): List<DiscoveredHostUi> = withContext(Dispatchers.IO) {
+        val ctx = context ?: return@withContext emptyList()
+        val gateways = collectWifiGatewayIps(ctx)
+        if (gateways.isEmpty()) return@withContext emptyList()
+        coroutineScope {
+            gateways.map { ip ->
+                async(Dispatchers.IO) {
+                    probeHost(ip, port, timeoutMs = 1_100, retryWithUnboundFallback = true)
+                }
+            }.awaitAll().filterNotNull().distinctBy { it.hostIp }
         }
+    }
+
+    suspend fun scanLanSubnetForHosts(port: Int = 18765, context: Context? = null): List<DiscoveredHostUi> = withContext(Dispatchers.IO) {
+        val effectiveCtx = context ?: appContext
+        val localIps = collectPrivateIpv4Addresses(effectiveCtx)
+        val gatewayIps = if (effectiveCtx != null) collectWifiGatewayIps(effectiveCtx) else emptyList()
+        val candidateIps = linkedSetOf<String>()
+        gatewayIps.forEach { candidateIps.add(it) }
 
         for (localIp in localIps) {
             val parts = localIp.split(".")
@@ -346,31 +384,56 @@ object ChoirSyncListenerClient {
         }
 
         val found = mutableListOf<DiscoveredHostUi>()
-        val allCandidates = candidateIps.toList()
-        val priorityCount = minOf(12, allCandidates.size)
-        val priorityHits = coroutineScope {
-            allCandidates.take(priorityCount).map { ip -> async(Dispatchers.IO) { probeHost(ip, port, 420) } }.awaitAll().filterNotNull()
+        // Phase 1: Probe exact Hotspot AP / Gateway / DHCP / DNS IPs with generous timeout + unbound fallback
+        if (gatewayIps.isNotEmpty()) {
+            val gwHits = coroutineScope {
+                gatewayIps.map { ip ->
+                    async(Dispatchers.IO) { probeHost(ip, port, timeoutMs = 1_100, retryWithUnboundFallback = true) }
+                }.awaitAll().filterNotNull()
+            }
+            found.addAll(gwHits)
         }
-        found.addAll(priorityHits)
 
         if (found.isEmpty()) {
-            val batches = allCandidates.drop(priorityCount).chunked(64)
-            for (batch in batches) {
-                val hits = coroutineScope {
-                    batch.map { ip ->
-                        async(Dispatchers.IO) { probeHost(ip, port, 450) }
-                    }.awaitAll().filterNotNull()
+            val remainingAfterGw = candidateIps.filterNot { it in gatewayIps }
+            val priorityCount = minOf(12, remainingAfterGw.size)
+            val priorityHits = coroutineScope {
+                remainingAfterGw.take(priorityCount).map { ip ->
+                    async(Dispatchers.IO) { probeHost(ip, port, timeoutMs = 520) }
+                }.awaitAll().filterNotNull()
+            }
+            found.addAll(priorityHits)
+
+            if (found.isEmpty()) {
+                val batches = remainingAfterGw.drop(priorityCount).chunked(64)
+                for (batch in batches) {
+                    val hits = coroutineScope {
+                        batch.map { ip ->
+                            async(Dispatchers.IO) { probeHost(ip, port, timeoutMs = 450) }
+                        }.awaitAll().filterNotNull()
+                    }
+                    found.addAll(hits)
+                    if (found.isNotEmpty()) break
                 }
-                found.addAll(hits)
             }
         }
         found.distinctBy { it.hostIp }
     }
 
-    private fun probeHost(ip: String, port: Int, timeoutMs: Int = 260): DiscoveredHostUi? {
+    private fun probeHost(
+        ip: String,
+        port: Int,
+        timeoutMs: Int = 260,
+        retryWithUnboundFallback: Boolean = false
+    ): DiscoveredHostUi? {
         if (!isPrivateLanHost(ip)) return null
         return runCatching {
-            val body = httpGet("http://$ip:$port/api/discover", connectMs = timeoutMs, readMs = timeoutMs + 140)
+            val body = httpGet(
+                url = "http://$ip:$port/api/discover",
+                connectMs = timeoutMs,
+                readMs = timeoutMs + 220,
+                retryOnTransientIo = retryWithUnboundFallback
+            )
             val j = JSONObject(body)
             val name = j.optString("host_name", "").ifBlank { "Vesper Choir Host" }
             val label = if (j.optBoolean("pairing_required", true)) "Pairing Required" else "ChoirSync Session"
@@ -378,41 +441,76 @@ object ChoirSyncListenerClient {
         }.getOrNull()
     }
 
-    private fun collectWifiGatewayIps(context: Context): List<String> {
-        val gateways = mutableListOf<String>()
+    private fun intToIpv4(addr: Int): String? {
+        if (addr == 0) return null
+        val ip = "${addr and 0xFF}.${(addr ushr 8) and 0xFF}.${(addr ushr 16) and 0xFF}.${(addr ushr 24) and 0xFF}"
+        return ip.takeIf { isPrivateLanHost(it) && it != "127.0.0.1" }
+    }
+
+    internal fun collectWifiGatewayIps(context: Context): List<String> {
+        val gateways = linkedSetOf<String>()
         runCatching {
             val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             val networks = cm?.allNetworks.orEmpty()
             for (net in networks) {
                 val caps = cm?.getNetworkCapabilities(net) ?: continue
                 if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
                 val lp = cm.getLinkProperties(net) ?: continue
+                // 1. Android 11+ (API 30) dhcpServerAddress returns the exact randomized SoftAP Hotspot IP
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val dhcp = lp.dhcpServerAddress
+                    if (dhcp is Inet4Address) {
+                        val ip = dhcp.hostAddress
+                        if (ip != null && isPrivateLanHost(ip) && ip != "127.0.0.1") gateways.add(ip)
+                    }
+                }
+                // 2. Route gateways (filter out 0.0.0.0 unspecified routes)
                 for (route in lp.routes) {
                     val gw = route.gateway
-                    if (gw is Inet4Address) {
+                    if (gw is Inet4Address && !gw.isAnyLocalAddress && !gw.isLoopbackAddress) {
                         val ip = gw.hostAddress
-                        if (ip != null && isPrivateLanHost(ip)) gateways.add(ip)
+                        if (ip != null && isPrivateLanHost(ip) && ip != "127.0.0.1") gateways.add(ip)
+                    }
+                }
+                // 3. DNS servers on a Mobile Hotspot almost always point directly to the Hotspot AP IP
+                for (dns in lp.dnsServers) {
+                    if (dns is Inet4Address && !dns.isLoopbackAddress) {
+                        val ip = dns.hostAddress
+                        if (ip != null && isPrivateLanHost(ip) && ip != "127.0.0.1") gateways.add(ip)
                     }
                 }
             }
         }
-        return gateways.distinct()
+        // 4. WifiManager.dhcpInfo fallback (reliable across OEMs even on no-internet hotspots)
+        runCatching {
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            @Suppress("DEPRECATION")
+            val dhcp = wm?.dhcpInfo
+            if (dhcp != null) {
+                intToIpv4(dhcp.gateway)?.let { gateways.add(it) }
+                intToIpv4(dhcp.serverAddress)?.let { gateways.add(it) }
+                intToIpv4(dhcp.dns1)?.let { gateways.add(it) }
+            }
+        }
+        return gateways.toList()
     }
 
     private fun collectPrivateIpv4Addresses(context: Context? = null): List<String> {
-        val result = mutableListOf<String>()
+        val result = linkedSetOf<String>()
         if (context != null) {
             runCatching {
                 val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
                 for (net in cm?.allNetworks.orEmpty()) {
                     val caps = cm?.getNetworkCapabilities(net) ?: continue
                     if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
                     val lp = cm.getLinkProperties(net) ?: continue
                     for (la in lp.linkAddresses) {
                         val addr = la.address
                         if (addr is Inet4Address && !addr.isLoopbackAddress) {
                             val ip = addr.hostAddress
-                            if (ip != null && isPrivateLanHost(ip)) result.add(ip)
+                            if (ip != null && isPrivateLanHost(ip) && ip != "127.0.0.1") result.add(ip)
                         }
                     }
                 }
@@ -420,32 +518,20 @@ object ChoirSyncListenerClient {
         }
         runCatching {
             val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+                .filter { it.isUp && !it.isLoopback && isAllowedLanInterfaceName(it.name) }
+                .sortedBy { lanInterfacePriority(it.name) }
             for (ni in interfaces) {
-                if (!ni.isUp || ni.isLoopback) continue
-                val name = ni.name.lowercase()
-                if (name.startsWith("rmnet") || name.startsWith("v4-rmnet") ||
-                    name.startsWith("ccmni") || name.startsWith("tun") ||
-                    name.startsWith("ppp") || name.startsWith("dummy") ||
-                    name.startsWith("epdg") || name.startsWith("ims") ||
-                    name.startsWith("p2p") || name.startsWith("clat")
-                ) continue
                 for (addr in ni.inetAddresses.toList()) {
                     if (addr is Inet4Address && !addr.isLoopbackAddress) {
                         val ip = addr.hostAddress ?: continue
-                        if (isPrivateLanHost(ip)) {
-                            if (name.startsWith("wlan") || name.startsWith("ap") || name.startsWith("swlan") ||
-                                name.startsWith("softap") || name.startsWith("tether") || name.startsWith("bridge")
-                            ) {
-                                result.add(0, ip)
-                            } else {
-                                result.add(ip)
-                            }
+                        if (isPrivateLanHost(ip) && ip != "127.0.0.1") {
+                            result.add(ip)
                         }
                     }
                 }
             }
         }
-        return result.distinct()
+        return result.toList()
     }
 
     suspend fun joinHost(
@@ -661,7 +747,9 @@ object ChoirSyncListenerClient {
         var lastIo: Throwable? = null
         for (attempt in 0 until attempts) {
             try {
-                val conn = openLanConnection(URL(url)).apply {
+                // On attempt 0 bind to the Wi-Fi Network handle (keeps LAN off 5G mobile data);
+                // on retry attempt 1 fall back to default route in case a Hotspot/OEM network handle is stale.
+                val conn = openLanConnection(URL(url), preferWifiBinding = (attempt == 0)).apply {
                     requestMethod = "GET"
                     connectTimeout = connectMs
                     readTimeout = readMs

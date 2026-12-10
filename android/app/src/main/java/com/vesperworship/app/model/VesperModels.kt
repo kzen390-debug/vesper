@@ -1,5 +1,8 @@
 package com.vesperworship.app.model
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.Inet4Address
@@ -212,34 +215,121 @@ fun isValidPrivateLanIp(ip: String?): Boolean {
         (a == 172 && b in 16..31)
 }
 
-fun wifiOrHotspotLanIp(): String {
-    return runCatching {
-        val candidates = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
-            .filter { iface ->
-                val n = iface.name.lowercase()
-                iface.isUp && !iface.isLoopback &&
-                    !n.startsWith("rmnet") && !n.startsWith("v4-rmnet") &&
-                    !n.startsWith("ccmni") && !n.startsWith("tun") &&
-                    !n.startsWith("ppp") && !n.startsWith("dummy") &&
-                    !n.startsWith("epdg") && !n.startsWith("ims") &&
-                    !n.startsWith("p2p") && !n.startsWith("clat")
+data class LanInterfaceCandidate(
+    val ip: String,
+    val ifaceName: String,
+    val label: String,
+    val isHotspot: Boolean
+)
+
+/**
+ * Strict LAN / Wi-Fi / Mobile Hotspot interface classifier.
+ * Explicitly rejects 5G / LTE cellular, CLAT464 (v4-ccmni*, v4-rmnet*, r_rmnet*),
+ * VoWiFi / ePDG (uwlan*, epdg*, ims*), VPN (tun*, ipsec*, xfrm*), and P2P interfaces
+ * so 5G phones never leak an unreachable carrier IP into QR codes or LAN scans.
+ */
+fun isAllowedLanInterfaceName(rawName: String?): Boolean {
+    val n = rawName?.trim()?.lowercase().orEmpty()
+    if (n.isEmpty()) return false
+    val blockedPrefixes = listOf(
+        "lo", "rmnet", "r_rmnet", "v4-", "ccmni", "seth", "wwan", "qmi",
+        "clat", "tun", "tap", "ppp", "dummy", "epdg", "ims", "p2p",
+        "ipsec", "xfrm", "uwlan", "radio", "svnet", "pdp", "cell", "nr_", "lte"
+    )
+    if (blockedPrefixes.any { n.startsWith(it) }) return false
+    return isHotspotInterfaceName(n) ||
+        n.startsWith("wlan") ||
+        n.startsWith("wifi") ||
+        n.startsWith("eth") ||
+        n.startsWith("en") ||
+        n.startsWith("usb")
+}
+
+/**
+ * Recognizes Android Mobile Hotspot / SoftAP interfaces across Samsung (swlan*),
+ * Qualcomm / Pixel / Xiaomi / Oppo / Vivo / Realme (ap*, ap_br_*, softap*, wlan1, wlan2, wlan3),
+ * and tethering bridges (tether*, bridge*, br*, rndis*).
+ */
+fun isHotspotInterfaceName(rawName: String?): Boolean {
+    val n = rawName?.trim()?.lowercase().orEmpty()
+    if (n.isEmpty()) return false
+    if (n.startsWith("ap") || n.startsWith("swlan") || n.startsWith("softap") ||
+        n.startsWith("tether") || n.startsWith("bridge") || n.startsWith("br") ||
+        n.startsWith("rndis")
+    ) return true
+    // On dual-STA+AP 5G phones (Snapdragon/Dimensity), wlan0 is client Wi-Fi and wlan1/wlan2/wlan3 is Hotspot AP
+    if (n.startsWith("wlan") && n.length > 4) {
+        val idx = n.substring(4).toIntOrNull()
+        if (idx != null && idx >= 1) return true
+    }
+    return false
+}
+
+fun lanInterfacePriority(rawName: String?): Int {
+    val n = rawName?.trim()?.lowercase().orEmpty()
+    return when {
+        isHotspotInterfaceName(n) -> 0
+        n.startsWith("wlan") || n.startsWith("wifi") -> 1
+        n.startsWith("eth") || n.startsWith("en") || n.startsWith("usb") -> 2
+        else -> 99
+    }
+}
+
+fun allWifiAndHotspotLanCandidates(context: Context? = null): List<LanInterfaceCandidate> {
+    val found = mutableListOf<LanInterfaceCandidate>()
+    runCatching {
+        val ifaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+            .filter { iface -> iface.isUp && !iface.isLoopback && isAllowedLanInterfaceName(iface.name) }
+            .sortedBy { lanInterfacePriority(it.name) }
+        for (iface in ifaces) {
+            val hotspot = isHotspotInterfaceName(iface.name)
+            val label = when {
+                hotspot -> "Hotspot"
+                iface.name.lowercase().startsWith("wlan") || iface.name.lowercase().startsWith("wifi") -> "Wi-Fi"
+                else -> "LAN"
             }
-        val preferred = candidates.sortedBy { iface ->
-            val n = iface.name.lowercase()
-            when {
-                n.startsWith("ap") || n.startsWith("swlan") || n.startsWith("softap") ||
-                    n.startsWith("tether") || n.startsWith("bridge") || n.startsWith("rndis") -> 0
-                n.startsWith("wlan") -> 1
-                n.startsWith("eth") -> 2
-                else -> 3
+            for (addr in iface.inetAddresses.toList()) {
+                if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                    val ip = addr.hostAddress?.takeIf { isValidPrivateLanIp(it) } ?: continue
+                    if (found.none { it.ip == ip }) {
+                        found.add(LanInterfaceCandidate(ip = ip, ifaceName = iface.name, label = label, isHotspot = hotspot))
+                    }
+                }
             }
         }
-        preferred.flatMap { it.inetAddresses.toList() }
-            .mapNotNull { addr ->
-                if (addr is Inet4Address && !addr.isLoopbackAddress) {
-                    addr.hostAddress?.takeIf { isValidPrivateLanIp(it) }
-                } else null
+    }
+    // Also query ConnectivityManager Wi-Fi LinkProperties in case NetworkInterface is restricted on Android 13–15
+    if (context != null) {
+        runCatching {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            for (net in cm?.allNetworks.orEmpty()) {
+                val caps = cm?.getNetworkCapabilities(net) ?: continue
+                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+                val lp = cm.getLinkProperties(net) ?: continue
+                val ifName = lp.interfaceName ?: "wlan0"
+                for (la in lp.linkAddresses) {
+                    val addr = la.address
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        val ip = addr.hostAddress?.takeIf { isValidPrivateLanIp(it) } ?: continue
+                        if (found.none { it.ip == ip }) {
+                            found.add(
+                                LanInterfaceCandidate(
+                                    ip = ip,
+                                    ifaceName = ifName,
+                                    label = if (isHotspotInterfaceName(ifName)) "Hotspot" else "Wi-Fi",
+                                    isHotspot = isHotspotInterfaceName(ifName)
+                                )
+                            )
+                        }
+                    }
+                }
             }
-            .firstOrNull() ?: "Not on Wi-Fi/Hotspot"
-    }.getOrDefault("Not on Wi-Fi/Hotspot")
+        }
+    }
+    return found.sortedBy { lanInterfacePriority(it.ifaceName) }
+}
+
+fun wifiOrHotspotLanIp(context: Context? = null): String {
+    return allWifiAndHotspotLanCandidates(context).firstOrNull()?.ip ?: "Not on Wi-Fi/Hotspot"
 }

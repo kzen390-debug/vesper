@@ -1,6 +1,8 @@
 package com.vesperworship.app.updater
 
 import android.content.Context
+import android.net.wifi.WifiManager
+import android.os.Build
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -80,6 +82,8 @@ object LocalApkShareServer {
     private var acceptExecutor: ExecutorService? = null
     @Volatile
     private var workerPool: ExecutorService? = null
+    @Volatile
+    private var wifiLock: WifiManager.WifiLock? = null
 
     fun generateSessionToken(length: Int = 16): String {
         val sb = StringBuilder(length)
@@ -139,9 +143,35 @@ object LocalApkShareServer {
         )
     }
 
-    fun start(context: Context, preferredPort: Int = 18780, ttlMs: Long = SESSION_TTL_MS): String? {
+    fun start(
+        context: Context,
+        preferredPort: Int = 18780,
+        ttlMs: Long = SESSION_TTL_MS,
+        preferredLanIp: String? = null
+    ): String? {
         val apkFile = File(context.applicationInfo.sourceDir)
-        return startWithApkFile(apkFile, preferredPort = preferredPort, ttlMs = ttlMs, overrideLanIp = null)
+        val resolvedIp = preferredLanIp?.takeIf { isValidPrivateLanIp(it) } ?: wifiOrHotspotLanIp(context)
+        val url = startWithApkFile(apkFile, preferredPort = preferredPort, ttlMs = ttlMs, overrideLanIp = resolvedIp)
+        if (url != null) {
+            acquireShareWifiLock(context)
+        }
+        return url
+    }
+
+    private fun acquireShareWifiLock(context: Context) {
+        runCatching {
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wm.createWifiLock(mode, "vesper_offline_share").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
     }
 
     internal fun startWithApkFile(
@@ -253,6 +283,8 @@ object LocalApkShareServer {
         acceptExecutor = null
         runCatching { workerPool?.shutdownNow() }
         workerPool = null
+        runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
+        wifiLock = null
     }
 
     private fun extractQueryToken(rawPath: String): String? {

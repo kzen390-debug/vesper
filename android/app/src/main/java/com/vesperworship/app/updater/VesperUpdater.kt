@@ -7,8 +7,16 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.vesperworship.app.BuildConfig
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -40,7 +48,139 @@ data class SelectedReleaseAssets(
     val checksumsUrl: String
 )
 
+data class UpdateUiState(
+    val info: ReleaseInfo? = null,
+    val status: String = "Tap Check Now to check for Vesper updates.",
+    val downloadProgress: Float? = null,
+    val isChecking: Boolean = false,
+    val isDownloading: Boolean = false
+)
+
 object VesperUpdater {
+    private val updaterScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val checkInFlight = AtomicBoolean(false)
+    private val downloadInFlight = AtomicBoolean(false)
+    private val initialCheckDone = AtomicBoolean(false)
+
+    private val _uiState = MutableStateFlow(UpdateUiState())
+    val uiState: StateFlow<UpdateUiState> = _uiState.asStateFlow()
+
+    fun isDownloadInProgress(): Boolean = downloadInFlight.get()
+
+    fun startCheckIfNeeded() {
+        if (initialCheckDone.compareAndSet(false, true)) {
+            startCheck(force = false)
+        }
+    }
+
+    fun startCheck(force: Boolean = true) {
+        if (downloadInFlight.get()) return
+        if (!checkInFlight.compareAndSet(false, true)) return
+        if (force) {
+            _uiState.update { it.copy(isChecking = true, status = "Checking for updates...") }
+        } else {
+            _uiState.update { it.copy(isChecking = true) }
+        }
+        updaterScope.launch {
+            try {
+                checkForUpdate()
+                    .onSuccess { rel ->
+                        _uiState.update { cur ->
+                            if (cur.isDownloading) {
+                                cur.copy(info = rel, isChecking = false)
+                            } else {
+                                cur.copy(
+                                    info = rel,
+                                    isChecking = false,
+                                    status = if (rel.isNewer) {
+                                        "New version ${rel.tagName} ready to install."
+                                    } else {
+                                        "You are on the latest version (v${BuildConfig.VERSION_NAME})."
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    .onFailure { err ->
+                        _uiState.update { cur ->
+                            if (cur.isDownloading) {
+                                cur.copy(isChecking = false)
+                            } else {
+                                cur.copy(
+                                    isChecking = false,
+                                    status = if (force) "Check failed: ${err.message}" else cur.status
+                                )
+                            }
+                        }
+                    }
+            } finally {
+                checkInFlight.set(false)
+            }
+        }
+    }
+
+    fun startDownloadAndInstall(context: Context, release: ReleaseInfo) {
+        if (!downloadInFlight.compareAndSet(false, true)) {
+            // A download is already active in this process; UI simply continues observing uiState.
+            return
+        }
+        val appCtx = context.applicationContext
+        _uiState.update {
+            it.copy(
+                info = release,
+                isDownloading = true,
+                downloadProgress = 0f,
+                status = "Preparing ${release.apkName}..."
+            )
+        }
+        updaterScope.launch {
+            try {
+                var lastPct = -1
+                val result = downloadAndInstall(appCtx, release) { frac ->
+                    val clamped = frac.coerceIn(0f, 1f)
+                    val pct = (clamped * 100f).toInt()
+                    if (pct > lastPct) {
+                        lastPct = pct
+                        _uiState.update { cur ->
+                            if (!cur.isDownloading) cur else cur.copy(
+                                downloadProgress = clamped,
+                                status = if (pct >= 100) "Opening installer for ${release.tagName}..." else "Downloading ${release.apkName}... $pct%"
+                            )
+                        }
+                    }
+                }
+                result
+                    .onSuccess { outcome ->
+                        _uiState.update {
+                            it.copy(
+                                isDownloading = false,
+                                downloadProgress = null,
+                                status = when (outcome) {
+                                    InstallOutcome.PERMISSION_NEEDED ->
+                                        "Allow 'Install unknown apps' for Vesper in Settings, then return and tap Install again."
+                                    InstallOutcome.INSTALLER_LAUNCHED ->
+                                        "Installer opened for ${release.tagName}."
+                                }
+                            )
+                        }
+                    }
+                    .onFailure { err ->
+                        _uiState.update {
+                            it.copy(
+                                isDownloading = false,
+                                downloadProgress = null,
+                                status = "Download failed: ${err.message}"
+                            )
+                        }
+                    }
+            } finally {
+                downloadInFlight.set(false)
+            }
+        }
+    }
+
+    enum class InstallOutcome { INSTALLER_LAUNCHED, PERMISSION_NEEDED }
+
     private const val LATEST_API = "https://api.github.com/repos/kzen390-debug/vesper/releases/latest"
     const val MIN_APK_BYTES: Long = 1L * 1024L * 1024L
     const val MAX_APK_BYTES: Long = 150L * 1024L * 1024L
@@ -300,7 +440,7 @@ object VesperUpdater {
         context: Context,
         release: ReleaseInfo,
         onProgress: (Float) -> Unit
-    ): Result<Unit> = withContext(Dispatchers.IO) {
+    ): Result<InstallOutcome> = withContext(Dispatchers.IO) {
         runCatching {
             require(isValidReleaseTag(release.tagName)) { "Invalid release tag: ${release.tagName}" }
             require(release.apkName.endsWith(".apk", ignoreCase = true)) { "Selected asset is not an APK." }
@@ -313,10 +453,10 @@ object VesperUpdater {
             val outFile = File(dir, safeName)
             if (outFile.isFile && validateDownloadSize(outFile.length()) && verifyFileSha256(outFile, expectedSha256)) {
                 onProgress(1f)
-                withContext(Dispatchers.Main) {
+                val outcome = withContext(Dispatchers.Main) {
                     installApk(context, outFile)
                 }
-                return@runCatching
+                return@runCatching outcome
             }
             if (partFile.exists()) partFile.delete()
 
@@ -401,14 +541,14 @@ object VesperUpdater {
         }
     }
 
-    private fun installApk(context: Context, apkFile: File) {
+    private fun installApk(context: Context, apkFile: File): InstallOutcome {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
             val permIntent = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                 Uri.parse("package:${context.packageName}")
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(permIntent)
-            return
+            return InstallOutcome.PERMISSION_NEEDED
         }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
         val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -416,5 +556,6 @@ object VesperUpdater {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
+        return InstallOutcome.INSTALLER_LAUNCHED
     }
 }
