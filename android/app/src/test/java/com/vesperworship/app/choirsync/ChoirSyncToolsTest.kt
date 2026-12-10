@@ -21,15 +21,21 @@ class ChoirSyncToolsTest {
 
     @Test
     fun computeCrossCorrelationLagMs_recoversPositiveLagAccurately() {
-        // Synthetic rhythmic musical pattern at 20ms/frame (50 Hz), 10 seconds (500 frames)
-        val n = 500
+        // Non-periodic multi-phrase musical envelope at 20ms/frame (50 Hz), 12 seconds (600 frames)
+        val n = 600
+        val phraseStarts = intArrayOf(30, 82, 145, 220, 275, 360, 440, 515)
+        val phraseLens = intArrayOf(28, 42, 50, 35, 62, 48, 52, 45)
         val ref = FloatArray(n) { t ->
-            if (t < 30) 20f
-            else {
-                val beat = ((t - 30) % 25)
-                val pulse = if (beat < 5) 2600f else 350f
-                pulse + (400f * abs(sin(t * 0.13))).toFloat()
+            var amp = 25f
+            for (p in phraseStarts.indices) {
+                val rel = t - phraseStarts[p]
+                if (rel in 0 until phraseLens[p]) {
+                    val envShape = sin(Math.PI * rel.toDouble() / phraseLens[p].toDouble()).toFloat()
+                    amp = 400f + (1800f + (p % 3) * 500f) * envShape
+                    break
+                }
             }
+            amp
         }
         // Part track starts 40 frames (800ms) LATER than ref
         val shiftFrames = 40
@@ -40,10 +46,10 @@ class ChoirSyncToolsTest {
         val (lagMs, corr) = VesperAudioManager.computeCrossCorrelationLagMs(
             refEnv = ref,
             partEnv = part,
-            maxLagMs = 5_000,
+            maxLagMs = 4_000,
             frameMs = 20
         )
-        assertTrue("Expected strong correlation, got $corr", corr > 0.75f)
+        assertTrue("Expected strong correlation, got $corr", corr > 0.80f)
         assertTrue("Expected lag near +800ms, got $lagMs", abs(lagMs - 800L) <= 25L)
     }
 
