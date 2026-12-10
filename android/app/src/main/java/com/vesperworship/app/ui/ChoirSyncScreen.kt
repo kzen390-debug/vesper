@@ -29,6 +29,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -60,12 +63,15 @@ import com.vesperworship.app.choirsync.OnlineSongsClient
 import com.vesperworship.app.choirsync.ClockSyncResult
 import com.vesperworship.app.choirsync.RemoteSessionSnapshot
 import com.vesperworship.app.choirsync.VesperAudioManager
+import com.vesperworship.app.choirsync.YouTubeSearchClient
+import com.vesperworship.app.choirsync.YouTubeSearchResult
 import com.vesperworship.app.model.*
 import com.vesperworship.app.nativebridge.VesperNative
 import com.vesperworship.app.ui.components.*
 import com.vesperworship.app.ui.theme.*
 import com.vesperworship.app.updater.VesperQrCodeBox
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -127,6 +133,8 @@ fun ChoirSyncScreen(
     var isAutoSyncingParts by remember { mutableStateOf(false) }
     var autoSyncProgress by remember { mutableStateOf<String?>(null) }
     var partSyncSummary by remember { mutableStateOf<String?>(null) }
+    var inFlightAutoSyncKey by remember { mutableStateOf<String?>(null) }
+    var inFlightAutoSyncJob by remember { mutableStateOf<Deferred<Map<String, Long>>?>(null) }
     var forceListenerResync by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -183,24 +191,48 @@ fun ChoirSyncScreen(
 
     suspend fun ensureSongAutoSynced(song: ChoirSongUi, force: Boolean = false): Map<String, Long> {
         if (song.tracks.isEmpty()) return emptyMap()
+        val syncKey = "${song.id}|${songTracksFingerprint(song)}"
         if (!force && hasValidSavedOffsets(song)) {
-            return broadcastSavedOffsetsForSong(song)
+            val saved = broadcastSavedOffsetsForSong(song)
+            if (partSyncSummary == null && saved.isNotEmpty()) {
+                partSyncSummary = "Synced: " + saved.entries.joinToString(" • ") { (r, ms) ->
+                    "$r ${String.format("%.2fs", ms / 1000.0)}"
+                }
+            }
+            return saved
+        }
+        val existingJob = inFlightAutoSyncJob
+        if (!force && inFlightAutoSyncKey == syncKey && existingJob != null && existingJob.isActive) {
+            return runCatching { existingJob.await() }.getOrElse { loadPartOffsets(song) }
+        }
+        if (force) {
+            existingJob?.cancel()
         }
         isAutoSyncingParts = true
         autoSyncProgress = "Auto-syncing ${song.tracks.size} part(s)..."
-        return try {
-            val pairs = song.tracks.map { it.role to it.localPath }
-            val result = withContext(Dispatchers.IO) {
-                VesperAudioManager.autoSyncSongParts(pairs) { msg ->
-                    scope.launch { autoSyncProgress = msg }
-                }
+        val pairs = song.tracks.map { it.role to it.localPath }
+        val deferred = scope.async(Dispatchers.IO) {
+            VesperAudioManager.autoSyncSongParts(pairs) { msg ->
+                scope.launch { autoSyncProgress = msg }
             }
+        }
+        val offsetDeferred = scope.async {
+            val result = deferred.await()
             saveAndBroadcastPartOffsets(song, result.offsetsMs)
             partSyncSummary = result.summary
             result.offsetsMs
+        }
+        inFlightAutoSyncKey = syncKey
+        inFlightAutoSyncJob = offsetDeferred
+        return try {
+            offsetDeferred.await()
         } finally {
-            autoSyncProgress = null
-            isAutoSyncingParts = false
+            if (inFlightAutoSyncJob === offsetDeferred) {
+                inFlightAutoSyncJob = null
+                inFlightAutoSyncKey = null
+                autoSyncProgress = null
+                isAutoSyncingParts = false
+            }
         }
     }
     var previewingTrackId by remember { mutableStateOf<String?>(null) }
@@ -823,10 +855,10 @@ fun ChoirSyncScreen(
                 ?: activeSong?.tracks?.firstOrNull()
 
             val activeSongFp = activeSong?.let { songTracksFingerprint(it) } ?: ""
-            LaunchedEffect(activeSong?.id, activeSongFp, isHosting) {
+            LaunchedEffect(activeSong?.id, activeSongFp) {
                 val song = activeSong ?: return@LaunchedEffect
                 partSyncSummary = null
-                if (song.tracks.isNotEmpty() && !isAutoSyncingParts) {
+                if (song.tracks.isNotEmpty()) {
                     ensureSongAutoSynced(song, force = false)
                 }
             }
@@ -1683,24 +1715,13 @@ fun ChoirSyncScreen(
                                                     enabled = !isAutoSyncingParts && activeSong != null && activeSong.tracks.isNotEmpty(),
                                                     onClick = {
                                                         val song = activeSong ?: return@Button
-                                                        isAutoSyncingParts = true
-                                                        autoSyncProgress = "Analyzing ${song.tracks.size} part(s)..."
                                                         scope.launch {
-                                                            val pairs = song.tracks.map { it.role to it.localPath }
-                                                            val result = withContext(Dispatchers.IO) {
-                                                                VesperAudioManager.autoSyncSongParts(pairs) { msg ->
-                                                                    scope.launch { autoSyncProgress = msg }
-                                                                }
-                                                            }
-                                                            saveAndBroadcastPartOffsets(song, result.offsetsMs)
-                                                            partSyncSummary = result.summary
-                                                            autoSyncProgress = null
-                                                            isAutoSyncingParts = false
-                                                            statusBanner = result.summary
+                                                            val offsets = ensureSongAutoSynced(song, force = true)
+                                                            statusBanner = partSyncSummary ?: "Aligned ${offsets.size} part(s)"
                                                             val curTrack = song.tracks.firstOrNull { it.role.equals(hostMonitorRole, ignoreCase = true) }
                                                                 ?: song.tracks.firstOrNull()
                                                             val newHostOnset = curTrack?.let { t ->
-                                                                result.offsetsMs.entries.firstOrNull { it.key.equals(t.role, ignoreCase = true) }?.value
+                                                                offsets.entries.firstOrNull { it.key.equals(t.role, ignoreCase = true) }?.value
                                                             }
                                                             if (newHostOnset != null) {
                                                                 hostTrackOnsetMs = newHostOnset
@@ -2512,22 +2533,63 @@ fun ChoirSyncScreen(
         )
     }
 
-    // Import Audio Dialog with YouTube Tab + File / Direct URL Tab
+    // Import Audio Dialog with YouTube Online Browser/Search + File / Direct URL Tab
     trackTargetSong?.let { song ->
         val clipboard = LocalClipboardManager.current
-        var importTab by remember { mutableIntStateOf(0) } // 0=YouTube, 1=File/URL
-        var selectedRole by remember { mutableStateOf(hostMonitorRole) }
-        var ytUrl by remember { mutableStateOf("") }
-        var directUrl by remember { mutableStateOf("") }
+        var importTab by remember(song.id) { mutableIntStateOf(0) } // 0=YouTube, 1=File/URL
+        var selectedRole by remember(song.id) { mutableStateOf(hostMonitorRole) }
+        var ytInput by remember(song.id) { mutableStateOf("") }
+        var ytSearchResults by remember(song.id) { mutableStateOf<List<YouTubeSearchResult>>(emptyList()) }
+        var ytSearching by remember(song.id) { mutableStateOf(false) }
+        var ytSearchError by remember(song.id) { mutableStateOf<String?>(null) }
+        var directUrl by remember(song.id) { mutableStateOf("") }
 
-        var ytRunning by remember { mutableStateOf(false) }
-        var ytStage by remember { mutableStateOf("") }
-        var ytBytesDone by remember { mutableLongStateOf(0L) }
-        var ytBytesTotal by remember { mutableLongStateOf(0L) }
-        var ytError by remember { mutableStateOf<String?>(null) }
+        var ytRunning by remember(song.id) { mutableStateOf(false) }
+        var ytStage by remember(song.id) { mutableStateOf("") }
+        var ytBytesDone by remember(song.id) { mutableLongStateOf(0L) }
+        var ytBytesTotal by remember(song.id) { mutableLongStateOf(0L) }
+        var ytError by remember(song.id) { mutableStateOf<String?>(null) }
 
-        var dlProgress by remember { mutableStateOf<Float?>(null) }
-        var dlError by remember { mutableStateOf<String?>(null) }
+        var dlProgress by remember(song.id) { mutableStateOf<Float?>(null) }
+        var dlError by remember(song.id) { mutableStateOf<String?>(null) }
+
+        fun startYouTubeImport(targetUrlOrId: String) {
+            ytError = null
+            ytSearchError = null
+            ytStage = "Resolving"
+            ytBytesDone = 0L
+            ytBytesTotal = 0L
+            ytRunning = true
+            VesperNative.startYouTubeIngest(song.id, selectedRole, targetUrlOrId.trim())
+        }
+
+        fun runYouTubeSearch(queryText: String) {
+            val q = queryText.trim()
+            if (q.isEmpty()) {
+                ytSearchError = "Type a song title or paste a YouTube link."
+                return
+            }
+            if (YouTubeSearchClient.looksLikeDirectYouTubeInput(q)) {
+                startYouTubeImport(q)
+                return
+            }
+            ytSearching = true
+            ytSearchError = null
+            ytError = null
+            scope.launch {
+                YouTubeSearchClient.searchVideos(q, maxResults = 15)
+                    .onSuccess { results ->
+                        ytSearchResults = results
+                        if (results.isEmpty()) {
+                            ytSearchError = "No YouTube videos found for "$q". Try adding the artist or part name."
+                        }
+                    }
+                    .onFailure { err ->
+                        ytSearchError = err.message ?: "YouTube search failed. Check your internet connection."
+                    }
+                ytSearching = false
+            }
+        }
 
         LaunchedEffect(ytRunning) {
             while (ytRunning) {
@@ -2556,6 +2618,7 @@ fun ChoirSyncScreen(
         val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) {
                 scope.launch {
+                    dlError = null
                     VesperAudioManager.importLocalAudio(context, uri, selectedRole)
                         .onSuccess { (name, path) ->
                             onApplyJson(VesperNative.addChoirTrack(song.id, selectedRole, name, path, ""))
@@ -2567,6 +2630,15 @@ fun ChoirSyncScreen(
             }
         }
 
+        val quickSearchQuery = remember(song.title, selectedRole) {
+            if (selectedRole.equals("Full Mix", ignoreCase = true)) {
+                "${song.title} choir"
+            } else {
+                "${song.title} $selectedRole"
+            }
+        }
+        val inputIsDirectLink = remember(ytInput) { YouTubeSearchClient.looksLikeDirectYouTubeInput(ytInput) }
+
         AlertDialog(
             onDismissRequest = {
                 if (ytRunning) VesperNative.cancelIngest()
@@ -2575,7 +2647,7 @@ fun ChoirSyncScreen(
             containerColor = SlateCard,
             title = { Text("Import Audio • ${song.title}", color = TextPrimary, fontSize = 17.sp) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     VesperSegmentedToggle(
                         options = listOf("YouTube", "File / URL"),
                         selectedIndex = importTab,
@@ -2593,21 +2665,122 @@ fun ChoirSyncScreen(
                     if (importTab == 0) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             OutlinedTextField(
-                                value = ytUrl,
-                                onValueChange = { ytUrl = it; ytError = null },
-                                label = { Text("YouTube URL or Video ID") },
+                                value = ytInput,
+                                onValueChange = { ytInput = it; ytError = null; ytSearchError = null },
+                                label = { Text("Search YouTube or paste URL / ID", fontSize = 12.sp) },
                                 singleLine = true,
                                 enabled = !ytRunning,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = { runYouTubeSearch(ytInput) }),
                                 modifier = Modifier.weight(1f)
                             )
+                            IconButton(
+                                onClick = { runYouTubeSearch(ytInput) },
+                                enabled = !ytRunning && !ytSearching && ytInput.isNotBlank()
+                            ) {
+                                Icon(Icons.Default.Search, contentDescription = "Search YouTube", tint = ChoirCobalt)
+                            }
                             OutlinedButton(
                                 onClick = {
-                                    clipboard.getText()?.text?.let { ytUrl = it; ytError = null }
+                                    clipboard.getText()?.text?.let {
+                                        ytInput = it.trim()
+                                        ytError = null
+                                        ytSearchError = null
+                                    }
                                 },
                                 enabled = !ytRunning,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp)
-                            ) { Text("Paste", fontSize = 12.sp) }
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+                            ) { Text("Paste", fontSize = 11.sp) }
                         }
+
+                        if (!ytRunning) {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                VesperPillChip(
+                                    label = "Search: $quickSearchQuery",
+                                    selected = false,
+                                    accent = ChoirCobalt
+                                ) {
+                                    ytInput = quickSearchQuery
+                                    runYouTubeSearch(quickSearchQuery)
+                                }
+                            }
+                        }
+
+                        if (ytSearching) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CircularProgressIndicator(color = ChoirCobalt, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                Text("Searching YouTube...", color = ChoirCobalt, fontSize = 12.sp)
+                            }
+                        }
+
+                        ytSearchError?.let { Text(it, color = StandbyAmber, fontSize = 12.sp) }
+
+                        if (ytSearchResults.isNotEmpty() && !ytRunning) {
+                            Text(
+                                "${ytSearchResults.size} videos found — tap Import for $selectedRole",
+                                color = TextSecondary,
+                                fontSize = 11.sp
+                            )
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 220.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                items(ytSearchResults, key = { it.videoId }) { video ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFF141B29))
+                                            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                startYouTubeImport("https://www.youtube.com/watch?v=${video.videoId}")
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                video.title,
+                                                color = TextPrimary,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            val meta = buildString {
+                                                append(video.channel)
+                                                if (video.duration.isNotBlank()) append(" • ${video.duration}")
+                                                if (video.views.isNotBlank()) append(" • ${video.views}")
+                                            }
+                                            Text(
+                                                meta,
+                                                color = TextSecondary,
+                                                fontSize = 10.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Button(
+                                            onClick = {
+                                                startYouTubeImport("https://www.youtube.com/watch?v=${video.videoId}")
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = ChoirCobalt),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier.height(30.dp)
+                                        ) {
+                                            Text("Import", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         if (ytRunning) {
                             Text(
                                 if (ytStage == "Downloading" && ytBytesTotal > 0)
@@ -2647,7 +2820,11 @@ fun ChoirSyncScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                         dlProgress?.let { prog ->
-                            LinearProgressIndicator(progress = { prog }, color = ChoirCobalt, modifier = Modifier.fillMaxWidth())
+                            if (prog < 0f) {
+                                LinearProgressIndicator(color = ChoirCobalt, modifier = Modifier.fillMaxWidth())
+                            } else {
+                                LinearProgressIndicator(progress = { prog }, color = ChoirCobalt, modifier = Modifier.fillMaxWidth())
+                            }
                         }
                         dlError?.let { Text(it, color = LiveRed, fontSize = 12.sp) }
                     }
@@ -2664,22 +2841,24 @@ fun ChoirSyncScreen(
                     } else {
                         Button(
                             onClick = {
-                                if (ytUrl.isBlank()) {
-                                    ytError = "Please paste a YouTube URL or video ID"
+                                if (ytInput.isBlank()) {
+                                    ytInput = quickSearchQuery
+                                    runYouTubeSearch(quickSearchQuery)
+                                } else if (inputIsDirectLink) {
+                                    startYouTubeImport(ytInput)
                                 } else {
-                                    ytError = null
-                                    ytStage = "Resolving"
-                                    ytRunning = true
-                                    VesperNative.startYouTubeIngest(song.id, selectedRole, ytUrl.trim())
+                                    runYouTubeSearch(ytInput)
                                 }
                             },
+                            enabled = !ytSearching,
                             colors = ButtonDefaults.buttonColors(containerColor = ChoirCobalt)
-                        ) { Text("Import") }
+                        ) { Text(if (inputIsDirectLink) "Import" else "Search YouTube") }
                     }
                 } else if (directUrl.isNotBlank()) {
                     Button(
                         onClick = {
                             scope.launch {
+                                dlError = null
                                 dlProgress = 0f
                                 VesperAudioManager.downloadDirectAudioUrl(context, directUrl, selectedRole) { dlProgress = it }
                                     .onSuccess { (name, path) ->

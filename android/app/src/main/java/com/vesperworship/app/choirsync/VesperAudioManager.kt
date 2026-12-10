@@ -23,6 +23,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLDecoder
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 
 object VesperAudioManager {
     private var player: MediaPlayer? = null
@@ -163,9 +166,17 @@ object VesperAudioManager {
                 val dir = File(context.filesDir, "choirsync_audio").apply { mkdirs() }
                 val safeName = "${System.currentTimeMillis()}_${displayName.replace(Regex("[^A-Za-z0-9._-]"), "_")}"
                 val outFile = File(dir, safeName)
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(outFile).use { output -> input.copyTo(output) }
-                } ?: error("Unable to read selected audio file")
+                try {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(outFile).use { output -> input.copyTo(output) }
+                    } ?: error("Unable to read selected audio file")
+                    if (!outFile.exists() || outFile.length() < 128L) {
+                        error("Selected audio file is empty or unreadable.")
+                    }
+                } catch (t: Throwable) {
+                    runCatching { outFile.delete() }
+                    throw t
+                }
                 displayName to outFile.absolutePath
             }
         }
@@ -178,36 +189,60 @@ object VesperAudioManager {
     ): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
         runCatching {
             require(!isYouTubeUrl(urlString)) {
-                "Direct YouTube downloading is restricted. Attach the YouTube link as a Reference URL and import a direct audio URL (.mp3/.m4a/.wav) or local file for offline sync."
+                "Use the YouTube tab to search or import YouTube audio directly."
             }
             val url = URL(urlString.trim())
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = true
                 connectTimeout = 15_000
                 readTimeout = 30_000
-                setRequestProperty("User-Agent", "Vesper-ChoirSync/2.2")
+                setRequestProperty("User-Agent", "Vesper-ChoirSync/2.5")
             }
             val code = conn.responseCode
-            if (code !in 200..299) error("Server returned HTTP $code")
-            val total = conn.contentLengthLong.coerceAtLeast(1L)
-            val rawName = url.path.substringAfterLast('/').ifBlank { "${role.lowercase()}_track.mp3" }
+            if (code !in 200..299) {
+                conn.disconnect()
+                error("Server returned HTTP $code")
+            }
+            val contentType = (conn.contentType ?: "").lowercase()
+            if (contentType.startsWith("text/html")) {
+                conn.disconnect()
+                error("URL points to a web page, not a direct audio file (.mp3 / .m4a / .wav).")
+            }
+            val total = conn.contentLengthLong
+            val decodedSegment = runCatching {
+                URLDecoder.decode(url.path.substringAfterLast('/'), "UTF-8")
+            }.getOrDefault(url.path.substringAfterLast('/'))
+            val rawName = decodedSegment.ifBlank { "${role.lowercase().replace(" ", "_")}_track.mp3" }
             val dir = File(context.filesDir, "choirsync_audio").apply { mkdirs() }
             val outFile = File(dir, "${System.currentTimeMillis()}_${rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")}")
 
-            conn.inputStream.use { input ->
-                FileOutputStream(outFile).use { output ->
-                    val buf = ByteArray(16 * 1024)
-                    var read = 0L
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        output.write(buf, 0, n)
-                        read += n
-                        onProgress((read.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+            try {
+                conn.inputStream.use { input ->
+                    FileOutputStream(outFile).use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        var read = 0L
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            output.write(buf, 0, n)
+                            read += n
+                            if (total > 0L) {
+                                onProgress((read.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                            } else {
+                                onProgress(-1f)
+                            }
+                        }
                     }
                 }
+                if (!outFile.exists() || outFile.length() < 128L) {
+                    error("Downloaded file was empty or incomplete.")
+                }
+            } catch (t: Throwable) {
+                runCatching { outFile.delete() }
+                throw t
+            } finally {
+                conn.disconnect()
             }
-            conn.disconnect()
             rawName to outFile.absolutePath
         }
     }
@@ -431,6 +466,7 @@ object VesperAudioManager {
 
     private val durationCache = ConcurrentHashMap<String, Int>()
     private val onsetCache = ConcurrentHashMap<String, Long>()
+    private val envelopeCache = ConcurrentHashMap<String, FloatArray>()
 
     fun probeDurationMs(path: String): Int {
         if (path.isBlank()) return 0
@@ -572,17 +608,22 @@ object VesperAudioManager {
     )
 
     /**
-     * Decodes up to [maxDurationSec] seconds of an audio file into a 10 ms (100 Hz) RMS energy envelope.
-     * Used for offline multi-part cross-correlation alignment (Full Mix, Soprano, Alto, Tenor, Bass, Accompaniment).
+     * Decodes up to [maxDurationSec] seconds of an audio file into a cached RMS energy envelope
+     * at [frameMs] resolution (default 20ms = 50 Hz, 26s window) for fast offline multi-part alignment.
      */
-    fun extractEnvelope10ms(path: String, maxDurationSec: Int = 45): FloatArray {
+    fun extractEnvelope(path: String, maxDurationSec: Int = 26, frameMs: Int = 20): FloatArray {
         if (path.isBlank()) return FloatArray(0)
         val file = File(path)
         if (!file.exists() || file.length() <= 0L) return FloatArray(0)
-        val maxFrames = maxDurationSec * 100
+        val safeFrameMs = frameMs.coerceIn(10, 50)
+        val cacheKey = "${file.absolutePath}:${file.length()}:${file.lastModified()}:${safeFrameMs}:${maxDurationSec}"
+        envelopeCache[cacheKey]?.let { return it }
+
+        val framesPerSec = 1000 / safeFrameMs
+        val maxFrames = maxDurationSec * framesPerSec
         val maxUs = maxDurationSec * 1_000_000L
 
-        return runCatching {
+        val result = runCatching {
             val extractor = MediaExtractor()
             try {
                 extractor.setDataSource(path)
@@ -612,12 +653,12 @@ object VesperAudioManager {
                     var maxBin = 0
                     var sawInputEos = false
                     var iter = 0
-                    val maxIter = maxDurationSec * 140
+                    val maxIter = maxDurationSec * 110
 
                     while (iter < maxIter) {
                         iter++
                         if (!sawInputEos) {
-                            val inIdx = codec.dequeueInputBuffer(5_000)
+                            val inIdx = codec.dequeueInputBuffer(2_000)
                             if (inIdx >= 0) {
                                 val buf = codec.getInputBuffer(inIdx)
                                 if (buf != null) {
@@ -633,7 +674,7 @@ object VesperAudioManager {
                                 }
                             }
                         }
-                        val outIdx = codec.dequeueOutputBuffer(info, 5_000)
+                        val outIdx = codec.dequeueOutputBuffer(info, 2_000)
                         if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                             val outFmt = codec.outputFormat
                             if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
@@ -652,11 +693,12 @@ object VesperAudioManager {
                                 val frameCount = totalShorts / channels
                                 val baseMs = info.presentationTimeUs / 1000.0
                                 val msPerFrame = 1000.0 / sampleRate.toDouble()
-                                // Subsample every 4th PCM frame for speed (~11 kHz effective, plenty for 10ms envelope)
-                                val step = 4
+                                // Subsample every 8th PCM frame (~5.5 kHz effective, >100 samples per 20ms bin)
+                                val step = 8
+                                val invFrameMs = 1.0 / safeFrameMs.toDouble()
                                 var fIdx = 0
                                 while (fIdx < frameCount) {
-                                    val bin = ((baseMs + fIdx * msPerFrame) / 10.0).toInt()
+                                    val bin = ((baseMs + fIdx * msPerFrame) * invFrameMs).toInt()
                                     if (bin in 0 until maxFrames) {
                                         val s0 = shortBuf.get(fIdx * channels).toDouble()
                                         val sampleVal = if (channels >= 2) {
@@ -688,13 +730,46 @@ object VesperAudioManager {
                 runCatching { extractor.release() }
             }
         }.getOrDefault(FloatArray(0))
+
+        if (result.isNotEmpty()) {
+            envelopeCache[cacheKey] = result
+        }
+        return result
+    }
+
+    /** Backwards-compatible 10ms envelope wrapper. */
+    fun extractEnvelope10ms(path: String, maxDurationSec: Int = 26): FloatArray =
+        extractEnvelope(path, maxDurationSec = maxDurationSec, frameMs = 10)
+
+    /**
+     * Derives leading silence (first musical onset in ms) directly from an already-decoded
+     * RMS envelope, avoiding a redundant MediaCodec decode pass.
+     */
+    fun detectLeadingSilenceFromEnvelope(env: FloatArray, frameMs: Int = 20): Long {
+        if (env.isEmpty()) return 0L
+        val safeFrameMs = frameMs.coerceIn(10, 50)
+        val neededFrames = (60 / safeFrameMs).coerceAtLeast(2)
+        val maxSearchFrame = (15_000 / safeFrameMs).coerceAtMost(env.size)
+        var consecutiveActive = 0
+        for (i in 0 until maxSearchFrame) {
+            if (env[i] > 280f) {
+                consecutiveActive++
+                if (consecutiveActive >= neededFrames) {
+                    val onsetFrame = (i - neededFrames + 1).coerceAtLeast(0)
+                    return (onsetFrame * safeFrameMs.toLong() - 20L).coerceIn(0L, 15_000L)
+                }
+            } else {
+                consecutiveActive = 0
+            }
+        }
+        return 0L
     }
 
     private fun buildAlignmentFeature(env: FloatArray): FloatArray {
         val n = env.size
         if (n < 20) return FloatArray(0)
         val logE = FloatArray(n) { i -> ln(1.0 + env[i].toDouble() / 180.0).toFloat() }
-        // Smooth log-energy slightly (3-frame box filter = 30ms)
+        // Smooth log-energy slightly (3-frame box filter)
         val smoothE = FloatArray(n) { i ->
             val a = logE[(i - 1).coerceAtLeast(0)]
             val b = logE[i]
@@ -722,20 +797,23 @@ object VesperAudioManager {
     }
 
     /**
-     * Computes normalized cross-correlation lag in ms between [refEnv] and [partEnv] (both 10ms/frame).
+     * Computes normalized cross-correlation lag in ms between [refEnv] and [partEnv] (at [frameMs]/frame).
      * Positive lag means [partEnv] starts LATER (has more leading silence) than [refEnv],
      * so `partStartMs = refStartMs + lagMs`.
      */
     fun computeCrossCorrelationLagMs(
         refEnv: FloatArray,
         partEnv: FloatArray,
-        maxLagMs: Int = 15_000
+        maxLagMs: Int = 15_000,
+        frameMs: Int = 20
     ): Pair<Long, Float> {
+        val safeFrameMs = frameMs.coerceIn(10, 50)
         val fRef = buildAlignmentFeature(refEnv)
         val fPart = buildAlignmentFeature(partEnv)
-        if (fRef.size < 100 || fPart.size < 100) return 0L to 0f
+        val minFrames = (1000 / safeFrameMs).coerceAtLeast(40)
+        if (fRef.size < minFrames || fPart.size < minFrames) return 0L to 0f
 
-        val maxLagFrames = (maxLagMs / 10).coerceAtMost(minOf(fRef.size, fPart.size) / 2)
+        val maxLagFrames = (maxLagMs / safeFrameMs).coerceAtMost(minOf(fRef.size, fPart.size) / 2)
         if (maxLagFrames <= 0) return 0L to 0f
 
         fun corrAt(lag: Int): Float {
@@ -743,25 +821,26 @@ object VesperAudioManager {
             val tStart = max(0, -lag)
             val tEnd = minOf(fRef.size, fPart.size - lag)
             val overlap = tEnd - tStart
-            if (overlap < 100) return -1f
-            var dot = 0.0
-            var nRef = 0.0
-            var nPart = 0.0
+            if (overlap < minFrames) return -1f
+            var dot = 0f
+            var nRef = 0f
+            var nPart = 0f
             var t = tStart
             while (t < tEnd) {
-                val a = fRef[t].toDouble()
-                val b = fPart[t + lag].toDouble()
+                val a = fRef[t]
+                val b = fPart[t + lag]
                 dot += a * b
                 nRef += a * a
                 nPart += b * b
                 t++
             }
-            val denom = sqrt(nRef * nPart)
-            if (denom <= 1e-6) return 0f
-            return (dot / denom).toFloat()
+            val denom = sqrt((nRef * nPart).toDouble()).toFloat()
+            if (denom <= 1e-6f) return 0f
+            return dot / denom
         }
 
-        // Coarse pass (step = 2 frames = 20ms) keeping top 3 peaks
+        // Coarse pass (step = 4 frames = 80ms at 20ms/frame) keeping top 3 peaks
+        val coarseStep = if (safeFrameMs >= 20) 4 else 6
         val topPeaks = mutableListOf<Pair<Int, Float>>()
         var lag = -maxLagFrames
         while (lag <= maxLagFrames) {
@@ -773,15 +852,16 @@ object VesperAudioManager {
                 topPeaks[topPeaks.lastIndex] = lag to c
                 topPeaks.sortByDescending { it.second }
             }
-            lag += 2
+            lag += coarseStep
         }
 
-        // Fine pass (1-frame = 10ms) around top coarse peaks
+        // Fine pass (1-frame resolution) around top coarse peaks
+        val fineRadius = coarseStep + 2
         var bestLag = 0
         var bestCorr = -1f
         for ((peakLag, _) in topPeaks) {
-            val lo = (peakLag - 8).coerceAtLeast(-maxLagFrames)
-            val hi = (peakLag + 8).coerceAtMost(maxLagFrames)
+            val lo = (peakLag - fineRadius).coerceAtLeast(-maxLagFrames)
+            val hi = (peakLag + fineRadius).coerceAtMost(maxLagFrames)
             for (l in lo..hi) {
                 val c = corrAt(l)
                 if (c > bestCorr) {
@@ -791,7 +871,7 @@ object VesperAudioManager {
             }
         }
 
-        // Parabolic sub-frame refinement for ~2ms precision
+        // Parabolic sub-frame refinement for ~2-4ms precision
         var refinedLagFrames = bestLag.toDouble()
         if (bestLag > -maxLagFrames && bestLag < maxLagFrames) {
             val cLeft = corrAt(bestLag - 1).toDouble()
@@ -803,13 +883,13 @@ object VesperAudioManager {
                 refinedLagFrames += delta
             }
         }
-        return (refinedLagFrames * 10.0).roundToLong() to bestCorr
+        return (refinedLagFrames * safeFrameMs.toDouble()).roundToLong() to bestCorr
     }
 
     /**
      * Automatically trims leading dead silence and cross-correlates all vocal & accompaniment parts
-     * (Full Mix, Soprano, Alto, Tenor, Bass, Accompaniment) against the reference track so every
-     * device hits the exact same musical beat.
+     * (Full Mix, Soprano, Alto, Tenor, Bass, Accompaniment) in parallel against the reference track
+     * so every device hits the exact same musical beat in ~1-2 seconds.
      */
     fun autoSyncSongParts(
         tracks: List<Pair<String, String>>,
@@ -824,9 +904,17 @@ object VesperAudioManager {
             ?: tracks.first()
         val (refRole, refPath) = refPair
 
-        onProgress("Trimming leading silence on $refRole...")
-        val refOnsetMs = detectLeadingSilenceMs(refPath)
+        val frameMs = 20
+        val analysisWindowSec = 26
+
         if (tracks.size == 1) {
+            onProgress("Trimming leading silence on $refRole...")
+            val refEnv = extractEnvelope(refPath, maxDurationSec = analysisWindowSec, frameMs = frameMs)
+            val refOnsetMs = if (refEnv.isNotEmpty()) {
+                detectLeadingSilenceFromEnvelope(refEnv, frameMs = frameMs)
+            } else {
+                detectLeadingSilenceMs(refPath)
+            }
             val offsets = mapOf(refRole to refOnsetMs)
             val trimmedSec = String.format("%.2fs", refOnsetMs / 1000.0)
             return PartSyncResult(
@@ -838,18 +926,66 @@ object VesperAudioManager {
             )
         }
 
-        onProgress("Analyzing reference waveform ($refRole)...")
-        val refEnv = extractEnvelope10ms(refPath, maxDurationSec = 60)
+        // Decode all track envelopes in parallel (bounded to 3 concurrent MediaCodec decoders for hardware safety)
+        onProgress("Analyzing ${tracks.size} parts in parallel...")
+        val envelopes = ConcurrentHashMap<String, FloatArray>()
+        val poolSize = minOf(tracks.size, 3).coerceAtLeast(1)
+        val pool = Executors.newFixedThreadPool(poolSize)
+        try {
+            val tasks = tracks.map { (role, path) ->
+                Callable {
+                    val env = extractEnvelope(path, maxDurationSec = analysisWindowSec, frameMs = frameMs)
+                    envelopes[role] = env
+                    role
+                }
+            }
+            val futures = pool.invokeAll(tasks)
+            futures.forEach { f -> runCatching { f.get() } }
+        } finally {
+            pool.shutdownNow()
+        }
+
+        // Fallback sequentially for any track whose concurrent MediaCodec decode returned empty
+        for ((role, path) in tracks) {
+            if (envelopes[role].let { it == null || it.isEmpty() }) {
+                envelopes[role] = extractEnvelope(path, maxDurationSec = analysisWindowSec, frameMs = frameMs)
+            }
+        }
+
+        val refEnv = envelopes[refRole] ?: FloatArray(0)
+        val refOnsetMs = if (refEnv.isNotEmpty()) {
+            detectLeadingSilenceFromEnvelope(refEnv, frameMs = frameMs)
+        } else {
+            detectLeadingSilenceMs(refPath)
+        }
+
+        onProgress("Aligning ${tracks.size - 1} part(s) vs $refRole...")
         val rawStarts = linkedMapOf<String, Long>()
         val confidences = linkedMapOf<String, Float>()
         rawStarts[refRole] = refOnsetMs
         confidences[refRole] = 1f
 
-        for ((role, path) in tracks) {
-            if (role == refRole) continue
-            onProgress("Syncing $role against $refRole...")
-            val partEnv = extractEnvelope10ms(path, maxDurationSec = 60)
-            val (lagMs, corr) = computeCrossCorrelationLagMs(refEnv, partEnv, maxLagMs = 15_000)
+        // Cross-correlate parts in parallel
+        val otherTracks = tracks.filter { it.first != refRole }
+        val corrPool = Executors.newFixedThreadPool(minOf(otherTracks.size, 4).coerceAtLeast(1))
+        val corrResults = ConcurrentHashMap<String, Pair<Long, Float>>()
+        try {
+            val corrTasks = otherTracks.map { (role, _) ->
+                Callable {
+                    val partEnv = envelopes[role] ?: FloatArray(0)
+                    val res = computeCrossCorrelationLagMs(refEnv, partEnv, maxLagMs = 15_000, frameMs = frameMs)
+                    corrResults[role] = res
+                    role
+                }
+            }
+            val futures = corrPool.invokeAll(corrTasks)
+            futures.forEach { f -> runCatching { f.get() } }
+        } finally {
+            corrPool.shutdownNow()
+        }
+
+        for ((role, _) in otherTracks) {
+            val (lagMs, corr) = corrResults[role] ?: (0L to 0f)
             confidences[role] = corr
             if (corr >= 0.14f) {
                 rawStarts[role] = refOnsetMs + lagMs

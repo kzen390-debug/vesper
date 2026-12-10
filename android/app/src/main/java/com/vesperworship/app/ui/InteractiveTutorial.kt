@@ -107,13 +107,13 @@ private val VESPER_TUTORIAL_TOPICS = listOf(
         steps = listOf(
             TutorialStep(
                 title = "Built for Offline Churches & Choirs",
-                description = "Vesper runs completely offline on your Android device — Scripture, hymns, service orders, and local Wi-Fi choir sync work reliably even without internet.",
+                description = "Vesper runs completely offline on your Android device — Scripture, hymns, sermon notes, and local Wi-Fi or Hotspot choir sync work reliably even without internet.",
                 tip = "You can revisit these interactive tutorials anytime from Settings → Interactive Tutorials.",
                 visual = TutorialVisualKind.HOME_OVERVIEW
             ),
             TutorialStep(
                 title = "Two Focused Studios in One App",
-                description = "Use Worship Present for Scripture projection, hymn lyrics, and external displays. Use ChoirSync for synchronized multi-part vocal rehearsals over Wi-Fi or Hotspot.",
+                description = "Use Worship Present for Scripture projection, hymn lyrics, custom sermon titles, and external displays. Use ChoirSync for beat-locked multi-part vocal rehearsals.",
                 tip = "Tap any card on the Home screen to jump straight into your ministry workflow.",
                 visual = TutorialVisualKind.WORSHIP_STAGE
             )
@@ -122,119 +122,131 @@ private val VESPER_TUTORIAL_TOPICS = listOf(
     TutorialTopic(
         id = "worship_present",
         title = "Worship Present & Displays",
-        subtitle = "Project Scripture, hymns, and sermon notes to HDMI or TV",
+        subtitle = "Project Scripture, hymns, and custom sermon slides to HDMI or TV",
         icon = Icons.Default.CastConnected,
         accent = TutorialGold,
         target = TutorialActionTarget.WORSHIP_PRESENT,
         targetLabel = "Open Stage",
         steps = listOf(
             TutorialStep(
-                title = "Search 3 Offline Bibles & 413+ Hymns",
-                description = "Browse KJV, Tagalog, and Hiligaynon Scripture or search cleaned Christian hymns instantly. Queue items into your Service Order for smooth Sunday transitions.",
+                title = "3 Offline Bibles, 413+ Hymns & Live Font Scale",
+                description = "Browse KJV, Tagalog, and Hiligaynon Scripture or search cleaned Christian hymns. Adjust Presentation Scale (%) in Customize to resize stage text proportionally on both preview and TV.",
                 tip = "Long-press or tap any verse or stanza to send it live to your connected display.",
                 visual = TutorialVisualKind.WORSHIP_STAGE
             ),
             TutorialStep(
-                title = "Mirror to HDMI or LAN Browser Receiver",
-                description = "Plug in an HDMI adapter for instant 16:9 presentation, or start the LAN Receiver to display slides in any smart TV or laptop browser on the same Wi-Fi.",
+                title = "Custom Sermon Titles & Collapsible Slides",
+                description = "Create your own custom Sermon Note titles ready to present, and collapse or expand slide sections cleanly so long services stay easy to navigate.",
                 tip = "Use Blackout, Logo, or Stop controls at any time to clear the screen cleanly.",
                 visual = TutorialVisualKind.HOME_OVERVIEW
+            ),
+            TutorialStep(
+                title = "Mirror to HDMI or LAN Browser Receiver",
+                description = "Plug in an HDMI adapter for instant 16:9 presentation, or start the LAN Receiver to display slides in any smart TV or laptop browser on the same Wi-Fi.",
+                tip = "Need help or found a bug? You can message the developer anytime from Settings.",
+                visual = TutorialVisualKind.WORSHIP_STAGE
             )
         )
     ),
     TutorialTopic(
         id = "library_audio",
-        title = "Library & Collapsible Audio",
-        subtitle = "Keep choir rehearsal tracks organized and easy to preview",
+        title = "Library, Lyrics & YouTube Browser",
+        subtitle = "Browse YouTube online, search lyrics by author, and organize stems",
         icon = Icons.Default.LibraryMusic,
         accent = ChoirCobalt,
         target = TutorialActionTarget.LIBRARY,
         targetLabel = "Open Library",
         steps = listOf(
             TutorialStep(
-                title = "Expand Audio Parts Only When Needed",
-                description = "In Library → ChoirSync, each song's vocal tracks stay neatly collapsed into a single summary bar so your song list stays clean and scannable.",
-                tip = "Tap the Audio Parts bar to expand Soprano, Alto, Tenor, Bass, or Full Mix stems.",
+                title = "Browse & Import YouTube Videos Online",
+                description = "Inside Import Audio → YouTube, type any song or vocal part (like "Amazing Grace Soprano") or tap the quick Search chip to browse YouTube results directly in-app and import in one tap.",
+                tip = "You can still paste a YouTube URL or Video ID in the same bar, or switch to File / URL for local MP3/M4A/WAV files.",
                 visual = TutorialVisualKind.LIBRARY_AUDIO_COLLAPSE
             ),
             TutorialStep(
-                title = "Instant Preview & Lyrics Editing",
-                description = "Tap Play on any vocal part to audition it locally, or tap Stop to silence it immediately. Tap Lyrics on any song card to view or edit rehearsal lyrics.",
-                tip = "Audio playback automatically stops cleanly if you switch tabs or leave Library.",
+                title = "Collapsible Audio Parts & Accompaniment",
+                description = "Vocal stems (Full Mix, Soprano, Alto, Tenor, Bass, Accompaniment) stay neatly collapsed per song. Re-importing a part cleanly replaces the older file for that role.",
+                tip = "Tap the Audio Parts bar to expand and audition individual tracks locally.",
+                visual = TutorialVisualKind.LIBRARY_AUDIO_COLLAPSE
+            ),
+            TutorialStep(
+                title = "Online Lyrics Search with Optional Author",
+                description = "Tap Lyrics on any song to edit lines or search online with an optional Artist / Author filter. Browse up to 30 clean matches and load lyrics straight into your song.",
+                tip = "Audio playback stops cleanly if you switch tabs or leave Library.",
                 visual = TutorialVisualKind.FULLSCREEN_LYRICS
             )
         )
     ),
     TutorialTopic(
         id = "choirsync_host",
-        title = "ChoirSync Host & Controls",
-        subtitle = "Lead synchronized rehearsals with pairing & transport controls",
+        title = "ChoirSync Host, Auto-Sync & EQ",
+        subtitle = "Lead rehearsals with QR pairing, fast multi-part sync & shared EQ",
         icon = Icons.Default.GraphicEq,
         accent = ChoirCobalt,
         target = TutorialActionTarget.CHOIR_HOST,
         targetLabel = "Open Host Session",
         steps = listOf(
             TutorialStep(
-                title = "Start Broadcast Server & Share 6-Digit Code",
-                description = "Turn on Broadcast Server while on Wi-Fi or Mobile Hotspot. Share the 6-digit Pairing Code with singers and approve them from the Members drawer.",
-                tip = "Pairing codes automatically refresh every 15 minutes — tap New Code anytime to rotate early.",
+                title = "Broadcast Server with Host QR & Pairing Code",
+                description = "Turn on Broadcast Server while on Wi-Fi or Mobile Hotspot. Singers can scan your Host QR code directly — the 6-digit Pairing Code is optional for manual entry.",
+                tip = "Even if your phone hosts both the Mobile Hotspot and ChoirSync, Singers discover your Host automatically.",
                 visual = TutorialVisualKind.CHOIRSYNC_HOST_PAIRING
             ),
             TutorialStep(
-                title = "Master Transport & Onset-Aligned Seek",
-                description = "Use Start Sync, Pause/Resume, Stop, 10-second Skip, Previous/Next Song, and the scrubber in the bottom dock. All connected singers stay locked to your beat.",
-                tip = "Tap Fullscreen on your focused song's lyrics for a clean, distraction-free rehearsal view.",
+                title = "Fast Multi-Part Auto-Sync & Intro Silence Trim",
+                description = "Vesper analyzes Full Mix, Soprano, Alto, Tenor, Bass, and Accompaniment in parallel (~1–2s), trims leading dead silence, and caches offsets so Start Sync launches immediately.",
+                tip = "Use Re-Sync All anytime if a singer drifts, or switch monitor parts including Accompaniment.",
                 visual = TutorialVisualKind.CHOIRSYNC_CONTROLS
             ),
             TutorialStep(
-                title = "Clean, Boxless Fullscreen Lyrics",
-                description = "Focus Song lyrics render cleanly without distracting boxes or borders. Tap Fullscreen anytime to dedicate the entire screen to large, legible lyrics.",
-                tip = "Lyrics automatically sync to every approved singer's screen when you switch songs.",
+                title = "Master Equalizer & Boxless Fullscreen Lyrics",
+                description = "Adjust the 5-band Equalizer (or pick presets like Vocal Boost) on Host — your EQ settings sync live to every connected Singer device. Tap Fullscreen for distraction-free lyrics.",
+                tip = "Lyrics and active song changes sync automatically to all approved singers.",
                 visual = TutorialVisualKind.FULLSCREEN_LYRICS
             )
         )
     ),
     TutorialTopic(
         id = "choirsync_singer",
-        title = "Joining as Singer & Pairing",
-        subtitle = "Discover your director, enter the code, and sing in sync",
+        title = "Joining as Singer (QR & Sync)",
+        subtitle = "Scan the Host QR code, auto-download your part, and sing in sync",
         icon = Icons.Default.Headphones,
         accent = TutorialEmerald,
         target = TutorialActionTarget.CHOIR_SINGER,
         targetLabel = "Join as Singer",
         steps = listOf(
             TutorialStep(
-                title = "Auto-Discover Your Choir Director",
-                description = "Connect to the same Wi-Fi or Hotspot as the Host device. Vesper automatically scans UDP and your local subnet so available Hosts appear in seconds.",
-                tip = "If your router blocks discovery, enter the Host IP manually in Direct Connect.",
+                title = "Scan Host QR Code or Auto-Discover",
+                description = "Connect to the same Wi-Fi or Mobile Hotspot as the Host. Tap Scan Host QR Code to pair instantly with your camera, or pick your Host from the auto-discovered list.",
+                tip = "Manual 6-digit Pairing Code and IP Direct Connect remain available as optional fallbacks.",
                 visual = TutorialVisualKind.CHOIRSYNC_SINGER_JOIN
             ),
             TutorialStep(
-                title = "Enter the 6-Digit Pairing Code",
-                description = "Type your name, choose your vocal part, enter the 6-digit code shown on the Host screen, and tap your Host to join. Once approved, your exact vocal track downloads automatically.",
-                tip = "Your screen shows boxless, easy-to-read lyrics with a one-tap Fullscreen button in the top bar.",
+                title = "Auto-Aligned Playback, EQ & Fullscreen Lyrics",
+                description = "Once approved, your exact vocal part downloads automatically, trims intro silence to match the Host's beat, and applies the Host's live Equalizer settings.",
+                tip = "Tap Fullscreen in the top bar for large, boxless lyrics while rehearsing.",
                 visual = TutorialVisualKind.FULLSCREEN_LYRICS
             )
         )
     ),
     TutorialTopic(
         id = "offline_qr",
-        title = "Offline QR Sharing",
-        subtitle = "Share Vesper directly with other Android phones without internet",
+        title = "Offline QR Sharing (5G & Hotspot)",
+        subtitle = "Share Vesper APK with nearby Android phones without internet",
         icon = Icons.Default.QrCode2,
         accent = TutorialGold,
         target = TutorialActionTarget.OFFLINE_SHARE,
         targetLabel = "Open Offline Share",
         steps = listOf(
             TutorialStep(
-                title = "Connect to Wi-Fi or Mobile Hotspot",
-                description = "Open Settings → Share Vesper (Offline QR). Make sure both phones are on the same Wi-Fi network or connected to your phone's Mobile Hotspot.",
+                title = "Works on Wi-Fi & Mobile Hotspot (5G Safe)",
+                description = "Open Settings → Share Vesper (Offline QR). Vesper automatically filters out 5G cellular addresses and lets you switch between Mobile Hotspot and Wi-Fi IPs in one tap.",
                 tip = "No mobile data or internet is required — transfers happen directly over local Wi-Fi.",
                 visual = TutorialVisualKind.OFFLINE_QR_SHARE
             ),
             TutorialStep(
                 title = "Scan, Download & Resume Automatically",
-                description = "Have the other phone scan the QR code with its camera and tap Download Vesper APK. Downloads support pause/resume if Wi-Fi briefly dips, and sessions expire automatically after 10 minutes.",
+                description = "Have the other phone scan the QR code and tap Download Vesper APK. Downloads support pause/resume if Wi-Fi briefly dips, and sessions expire automatically after 10 minutes.",
                 tip = "Tap Refresh QR inside the share dialog if you switch Wi-Fi networks.",
                 visual = TutorialVisualKind.OFFLINE_QR_SHARE
             )

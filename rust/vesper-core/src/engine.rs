@@ -637,6 +637,9 @@ impl VesperEngine {
             sha256
         };
         if let Some(song) = self.choir_songs.iter_mut().find(|s| s.id == song_id) {
+            // Replace any previous track for the same vocal role so re-importing a part
+            // immediately updates playback & sync instead of leaving a shadowed duplicate.
+            song.tracks.retain(|t| !t.role.eq_ignore_ascii_case(&role));
             song.tracks.push(ChoirTrack {
                 id: format!("trk-{}", now_ms()),
                 role,

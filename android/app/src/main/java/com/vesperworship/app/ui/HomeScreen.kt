@@ -1,6 +1,7 @@
 package com.vesperworship.app.ui
 
 import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -89,12 +90,14 @@ fun VesperHomeScreen(
     val haptic = LocalHapticFeedback.current
     var activeModal by remember { mutableStateOf<String?>(null) }
     var tutorialInitialTopic by remember { mutableStateOf<Int?>(null) }
+    var pendingFirstInstallDonate by remember { mutableStateOf(false) }
 
-    // Auto-launch Interactive Tutorial once on fresh install
+    // Auto-launch Interactive Tutorial once on fresh install, followed by the Support / Donation dialog
     LaunchedEffect(Unit) {
         val prefs = context.getSharedPreferences("vesper_prefs", android.content.Context.MODE_PRIVATE)
         if (!prefs.getBoolean("onboarding_tutorial_v1_shown", false)) {
             prefs.edit().putBoolean("onboarding_tutorial_v1_shown", true).apply()
+            pendingFirstInstallDonate = !prefs.getBoolean("first_install_donate_shown", false)
             tutorialInitialTopic = 0
             activeModal = "help"
         }
@@ -408,6 +411,35 @@ fun VesperHomeScreen(
                         tutorialInitialTopic = null
                         activeModal = "help"
                     }
+                    SettingsActionRow(Icons.Default.Email, "Need Help? Email Kael (Gmail)") {
+                        val intent = Intent(Intent.ACTION_SENDTO).apply {
+                            data = Uri.parse("mailto:delapuertaroniel@gmail.com")
+                            putExtra(Intent.EXTRA_SUBJECT, "Vesper App Support / Feedback (v${BuildConfig.VERSION_NAME})")
+                        }
+                        val opened = runCatching { context.startActivity(intent) }.isSuccess
+                        if (!opened) {
+                            clipboard.setText(AnnotatedString("delapuertaroniel@gmail.com"))
+                            android.widget.Toast.makeText(
+                                context,
+                                "Copied delapuertaroniel@gmail.com to clipboard",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                    SettingsActionRow(Icons.Default.Public, "Vesper Facebook Page (Ask / Updates)") {
+                        val fbUrl = "https://www.facebook.com/1521247731070759"
+                        val opened = runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(fbUrl)))
+                        }.isSuccess
+                        if (!opened) {
+                            clipboard.setText(AnnotatedString(fbUrl))
+                            android.widget.Toast.makeText(
+                                context,
+                                "Copied Vesper Facebook link to clipboard",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
                     SettingsActionRow(Icons.Default.MenuBook, "About Vesper & Bible Rights") {
                         activeModal = "about"
                     }
@@ -435,7 +467,16 @@ fun VesperHomeScreen(
             initialTopicIndex = tutorialInitialTopic,
             onDismiss = {
                 tutorialInitialTopic = null
-                activeModal = null
+                if (pendingFirstInstallDonate) {
+                    pendingFirstInstallDonate = false
+                    context.getSharedPreferences("vesper_prefs", android.content.Context.MODE_PRIVATE)
+                        .edit()
+                        .putBoolean("first_install_donate_shown", true)
+                        .apply()
+                    activeModal = "donate"
+                } else {
+                    activeModal = null
+                }
             },
             onActionTarget = { target ->
                 when (target) {
@@ -465,7 +506,7 @@ fun VesperHomeScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        "Vesper is built and maintained by Kael to stay free and ad-free for churches and choirs. Your voluntary GCash support helps keep the app maintained and updated.",
+                        "Vesper is built and maintained by Kael, a student developer, to stay 100% free and ad-free for churches and choirs. Any voluntary GCash support helps keep the app updated and online.",
                         color = TextSecondary,
                         fontSize = 12.5.sp,
                         lineHeight = 18.sp,
@@ -493,6 +534,44 @@ fun VesperHomeScreen(
                         fontSize = 11.5.sp,
                         textAlign = TextAlign.Center
                     )
+                    Text(
+                        "Questions or bugs? Email delapuertaroniel@gmail.com",
+                        color = ChampagneGold,
+                        fontSize = 11.5.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.clickable {
+                            val intent = Intent(Intent.ACTION_SENDTO).apply {
+                                data = Uri.parse("mailto:delapuertaroniel@gmail.com")
+                                putExtra(Intent.EXTRA_SUBJECT, "Vesper App Support / Feedback (v${BuildConfig.VERSION_NAME})")
+                            }
+                            if (runCatching { context.startActivity(intent) }.isFailure) {
+                                clipboard.setText(AnnotatedString("delapuertaroniel@gmail.com"))
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Copied delapuertaroniel@gmail.com to clipboard",
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    )
+                    Text(
+                        "Or message the Vesper Facebook Page",
+                        color = ChoirCobalt,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.clickable {
+                            val fbUrl = "https://www.facebook.com/1521247731070759"
+                            if (runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(fbUrl))) }.isFailure) {
+                                clipboard.setText(AnnotatedString(fbUrl))
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Copied Vesper Facebook link to clipboard",
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    )
                 }
             },
             confirmButton = {
@@ -504,10 +583,12 @@ fun VesperHomeScreen(
 
         "announcements" -> InfoDialog(
             title = "What's New in v${BuildConfig.VERSION_NAME}",
-            body = "BUG FIXES & RELIABILITY\n" +
-                "• Fixed In-App Update progress restarting or flashing overlapping progress bars when minimizing and reopening Vesper—downloads now run in a single background session with live percentage progress.\n" +
-                "• Fixed Offline APK Sharing on 5G phones by strictly filtering out 5G cellular/CLAT interfaces, prioritizing Mobile Hotspot over Wi-Fi, holding a Wi-Fi lock during transfers, and adding a quick Hotspot/Wi-Fi IP switcher.\n" +
-                "• Fixed ChoirSync discovery when the same phone hosts both the Mobile Hotspot and the ChoirSync Rehearsal—Singers now detect the Hotspot Host directly via DHCP/gateway unicast UDP and direct HTTP probing."
+            body = "CHOIRSYNC SPEED, YOUTUBE BROWSER & ONBOARDING\n" +
+                "• Parallel Multi-Part Auto-Sync (~1–2s): Cached 20ms waveform analysis and single-pass intro silence trimming make multi-part ChoirSync dramatically faster.\n" +
+                "• Instant Start Sync: Fixed Start Sync re-initializing auto-sync and intro silence trim when offsets are already cached or in progress.\n" +
+                "• In-App YouTube Search & Browser: Search YouTube videos directly inside ChoirSync Import Audio → YouTube and import any part in one tap (direct URLs & Video IDs still work).\n" +
+                "• Cleaner Audio Imports: Re-importing a vocal part now replaces the previous track for that role, and local/URL imports validate against empty or HTML files.\n" +
+                "• Updated Interactive Tutorial & Support: Fresh-install guide covers all new features, followed by Support Vesper, plus direct Gmail & Vesper Facebook Page links in Studio Settings."
         ) { activeModal = null }
 
         "updates" -> AlertDialog(
