@@ -504,13 +504,10 @@ fun VesperHomeScreen(
 
         "announcements" -> InfoDialog(
             title = "What's New in v${BuildConfig.VERSION_NAME}",
-            body = "BUG FIXES\n" +
-                "• Fixed Worship Present Presentation Scale stalling at 120%–140% on phone preview by using pixel-exact 1:1 scaling independent of Android system font scale, mirroring HDMI and LAN monitors accurately.\n" +
-                "• Fixed Fullscreen Lyrics clipping the bottom lyric line behind the Android navigation bar and unified the fullscreen lyrics view (with A− / A+ font sizing) across both Host and Listener.\n\n" +
-                "NEW FEATURES\n" +
-                "• ChoirSync QR Code Pairing: Host displays a scannable Join QR Code (with tap-to-enlarge) in the Members panel, and Singers can connect in one tap using the built-in offline QR scanner (manual 6-digit Pairing Code is now optional).\n" +
-                "• Multi-Device Synced Equalizer: Host 5-band Equalizer toggles, presets, and band adjustments now broadcast and apply live across all connected Singer devices.\n" +
-                "• Worship Present Sermon Decks: Create and switch between multiple Sermon Titles (+ New Title) and collapse or expand individual sermon slides (with Collapse All / Expand All and 1-tap Live projection)."
+            body = "BUG FIXES & RELIABILITY\n" +
+                "• Fixed In-App Update progress restarting or flashing overlapping progress bars when minimizing and reopening Vesper—downloads now run in a single background session with live percentage progress.\n" +
+                "• Fixed Offline APK Sharing on 5G phones by strictly filtering out 5G cellular/CLAT interfaces, prioritizing Mobile Hotspot over Wi-Fi, holding a Wi-Fi lock during transfers, and adding a quick Hotspot/Wi-Fi IP switcher.\n" +
+                "• Fixed ChoirSync discovery when the same phone hosts both the Mobile Hotspot and the ChoirSync Rehearsal—Singers now detect the Hotspot Host directly via DHCP/gateway unicast UDP and direct HTTP probing."
         ) { activeModal = null }
 
         "updates" -> AlertDialog(
