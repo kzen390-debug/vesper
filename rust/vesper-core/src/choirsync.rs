@@ -570,7 +570,7 @@ pub fn default_choir_songs(data_dir: Option<&Path>) -> Vec<ChoirSong> {
             key_signature: "G Major".to_string(),
             bpm: 72,
             youtube_ref_url: String::new(),
-            lyrics: String::new(),
+            lyrics: "Praise God, from whom all blessings flow;\nPraise Him, all creatures here below;\nPraise Him above, ye heav'nly host;\nPraise Father, Son, and Holy Ghost.\n\nAmen.".to_string(),
             tracks: demo_tracks,
         },
         ChoirSong {
@@ -579,7 +579,7 @@ pub fn default_choir_songs(data_dir: Option<&Path>) -> Vec<ChoirSong> {
             key_signature: "F Major".to_string(),
             bpm: 72,
             youtube_ref_url: String::new(),
-            lyrics: String::new(),
+            lyrics: "Amazing grace! how sweet the sound,\nThat saved a wretch like me!\nI once was lost, but now am found,\nWas blind, but now I see.\n\n'Twas grace that taught my heart to fear,\nAnd grace my fears relieved;\nHow precious did that grace appear\nThe hour I first believed!\n\nThrough many dangers, toils, and snares,\nI have already come;\n'Tis grace hath brought me safe thus far,\nAnd grace will lead me home.\n\nWhen we've been there ten thousand years,\nBright shining as the sun,\nWe've no less days to sing God's praise\nThan when we first begun.".to_string(),
             tracks: vec![],
         },
     ]

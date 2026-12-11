@@ -85,30 +85,26 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
         }
         val emblemBmp = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888).also { bmp ->
             val c = Canvas(bmp)
-            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#131C2B") }
+            val clipPath = Path().apply {
+                addRoundRect(RectF(4f, 4f, 252f, 252f), 56f, 56f, Path.Direction.CW)
+            }
+            c.save()
+            c.clipPath(clipPath)
+            ContextCompat.getDrawable(context, R.drawable.ic_launcher_background)?.apply {
+                setBounds(0, 0, 256, 256)
+                draw(c)
+            }
+            ContextCompat.getDrawable(context, R.drawable.ic_launcher_foreground)?.apply {
+                setBounds(0, 0, 256, 256)
+                draw(c)
+            }
+            c.restore()
             val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
-                strokeWidth = 6f
-                color = Color.parseColor("#D4A359")
+                strokeWidth = 3f
+                color = Color.parseColor("#473B6AC9")
             }
-            val rect = RectF(8f, 8f, 248f, 248f)
-            c.drawRoundRect(rect, 56f, 56f, bgPaint)
-            c.drawRoundRect(rect, 56f, 56f, borderPaint)
-            val vPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = 20f
-                strokeCap = Paint.Cap.ROUND
-                strokeJoin = Paint.Join.ROUND
-                color = Color.parseColor("#F5F2EB")
-            }
-            val vPath = Path().apply {
-                moveTo(68f, 74f)
-                lineTo(128f, 188f)
-                lineTo(188f, 74f)
-            }
-            c.drawPath(vPath, vPaint)
-            val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#D4A359") }
-            c.drawCircle(128f, 78f, 11f, dotPaint)
+            c.drawRoundRect(RectF(4f, 4f, 252f, 252f), 56f, 56f, borderPaint)
         }
         logoView = ImageView(context).apply {
             setImageBitmap(emblemBmp)

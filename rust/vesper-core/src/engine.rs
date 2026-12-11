@@ -257,7 +257,22 @@ impl VesperEngine {
                 self.live.custom_bg_path = data.custom_bg_path;
                 self.service_order = data.service_order;
                 self.hymns = data.hymns;
+                let builtin_map: std::collections::HashMap<String, String> = builtin_hymns()
+                    .into_iter()
+                    .map(|(id, _title, _author, body)| (id, body))
+                    .collect();
                 for h in &mut self.hymns {
+                    let has_bare_num_stanza = h.body.split("\n\n").any(|block| {
+                        let t = block.trim();
+                        !t.is_empty() && t.len() <= 3 && t.chars().all(|c| c.is_ascii_digit() || c == '.')
+                    });
+                    if (h.id.starts_with("hymn-ohm-") && has_bare_num_stanza)
+                        || (h.id == "hymn-ghs-105" && !h.body.contains("\n\n"))
+                    {
+                        if let Some(fixed_body) = builtin_map.get(&h.id) {
+                            h.body = fixed_body.clone();
+                        }
+                    }
                     h.body = crate::bible::clean_hymn_body(&h.body);
                 }
                 if self.hymns.len() < 20 {
@@ -279,6 +294,14 @@ impl VesperEngine {
                 self.sermon_note = data.sermon_note;
                 if !data.choir_songs.is_empty() {
                     self.choir_songs = data.choir_songs;
+                    let defaults = default_choir_songs(None);
+                    for def_song in &defaults {
+                        if let Some(existing) = self.choir_songs.iter_mut().find(|s| s.id == def_song.id) {
+                            if existing.lyrics.trim().is_empty() && !def_song.lyrics.trim().is_empty() {
+                                existing.lyrics = def_song.lyrics.clone();
+                            }
+                        }
+                    }
                     if let Some(dox) = self.choir_songs.iter_mut().find(|s| s.id == "cs-doxology") {
                         if dox.tracks.is_empty() {
                             dox.tracks =

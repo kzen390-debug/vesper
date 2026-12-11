@@ -11,11 +11,17 @@ import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -1190,27 +1196,46 @@ fun ChoirSyncScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(if (controllerFullScreen) Modifier.weight(1f) else Modifier)
+                        .animateContentSize(
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        )
                         .navigationBarsPadding()
                         .pointerInput(Unit) {
                             var dragAccum = 0f
+                            var gestureConsumed = false
                             detectVerticalDragGestures(
-                                onDragStart = { dragAccum = 0f },
+                                onDragStart = {
+                                    dragAccum = 0f
+                                    gestureConsumed = false
+                                },
+                                onDragEnd = {
+                                    dragAccum = 0f
+                                    gestureConsumed = false
+                                },
+                                onDragCancel = {
+                                    dragAccum = 0f
+                                    gestureConsumed = false
+                                },
                                 onVerticalDrag = { _, dragAmount ->
+                                    if (gestureConsumed) return@detectVerticalDragGestures
                                     dragAccum += dragAmount
-                                    if (dragAccum < -32f) {
+                                    if (dragAccum < -44f) {
                                         dockStage = (dockStage + 1).coerceAtMost(2)
-                                        dragAccum = 0f
-                                    } else if (dragAccum > 32f) {
+                                        gestureConsumed = true
+                                    } else if (dragAccum > 44f) {
                                         dockStage = (dockStage - 1).coerceAtLeast(0)
                                         if (dockStage == 0) dockPanel = 0
-                                        dragAccum = 0f
+                                        gestureConsumed = true
                                     }
                                 }
                             )
                         }
                 ) {
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        // Gesture drag handle pill (swipe up to expand, swipe down to collapse)
+                        // Gesture drag handle pill (requires 2 deliberate swipes up: 0->1, then 1->2)
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1228,7 +1253,9 @@ fun ChoirSyncScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { dockStage = if (dockStage == 0) 1 else if (dockStage == 1) 2 else 1 },
+                                .clickable {
+                                    if (dockStage == 0) dockStage = 1
+                                },
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1254,7 +1281,7 @@ fun ChoirSyncScreen(
                             }
 
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                // 3-Button Dock Switcher (Controls · EQ · Members) + Full Screen Lyrics button
+                                // 3-Button Dock Switcher (Controls · EQ · Members); stays expanded when tapped while already expanded
                                 val isControlsActive = dockStage == 1 && dockPanel == 0
                                 val isAudioActive = dockStage == 1 && dockPanel == 1
                                 val isMembersActive = dockStage == 1 && dockPanel == 2
@@ -1265,12 +1292,8 @@ fun ChoirSyncScreen(
                                         .background(if (isControlsActive) ChoirCobalt.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.07f))
                                         .border(1.dp, if (isControlsActive) ChoirCobalt else Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
                                         .clickable {
-                                            if (isControlsActive) {
-                                                dockStage = 0
-                                            } else {
-                                                dockPanel = 0
-                                                dockStage = 1
-                                            }
+                                            dockPanel = 0
+                                            dockStage = 1
                                         }
                                         .padding(horizontal = 8.dp, vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1285,12 +1308,8 @@ fun ChoirSyncScreen(
                                         .background(if (isAudioActive) ChoirCobalt.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.07f))
                                         .border(1.dp, if (isAudioActive) ChoirCobalt else Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
                                         .clickable {
-                                            if (isAudioActive) {
-                                                dockStage = 0
-                                            } else {
-                                                dockPanel = 1
-                                                dockStage = 1
-                                            }
+                                            dockPanel = 1
+                                            dockStage = 1
                                         }
                                         .padding(horizontal = 8.dp, vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1305,12 +1324,8 @@ fun ChoirSyncScreen(
                                         .background(if (isMembersActive) ChoirCobalt.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.07f))
                                         .border(1.dp, if (isMembersActive) ChoirCobalt else Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
                                         .clickable {
-                                            if (isMembersActive) {
-                                                dockStage = 0
-                                            } else {
-                                                dockPanel = 2
-                                                dockStage = 1
-                                            }
+                                            dockPanel = 2
+                                            dockStage = 1
                                         }
                                         .padding(horizontal = 8.dp, vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1320,24 +1335,31 @@ fun ChoirSyncScreen(
                                     Text("${members.size}", color = if (isMembersActive) ChoirCobalt else TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                 }
 
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(if (controllerFullScreen) ChoirCobalt.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.07f))
-                                        .border(1.dp, if (controllerFullScreen) ChoirCobalt else Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
-                                        .clickable {
-                                            dockStage = if (controllerFullScreen) 1 else 2
-                                        }
-                                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                // Full Screen Lyrics toggle: ONLY shown when expanded (dockStage >= 1), hidden when collapsed
+                                AnimatedVisibility(
+                                    visible = controllerExpanded,
+                                    enter = fadeIn(tween(180)),
+                                    exit = fadeOut(tween(140))
                                 ) {
-                                    Icon(
-                                        if (controllerFullScreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                                        contentDescription = if (controllerFullScreen) "Exit Full Screen" else "Full Screen Lyrics",
-                                        tint = if (controllerFullScreen) ChoirCobalt else TextSecondary,
-                                        modifier = Modifier.size(14.dp)
-                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(if (controllerFullScreen) ChoirCobalt.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.07f))
+                                            .border(1.dp, if (controllerFullScreen) ChoirCobalt else Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
+                                            .clickable {
+                                                dockStage = if (controllerFullScreen) 1 else 2
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Icon(
+                                            if (controllerFullScreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                                            contentDescription = if (controllerFullScreen) "Exit Full Screen" else "Full Screen Lyrics",
+                                            tint = if (controllerFullScreen) ChoirCobalt else TextSecondary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
                                 }
 
                                 if (!controllerExpanded) {
@@ -1389,8 +1411,18 @@ fun ChoirSyncScreen(
 
                         AnimatedVisibility(
                             visible = controllerExpanded,
-                            enter = expandVertically() + fadeIn(),
-                            exit = shrinkVertically() + fadeOut(),
+                            enter = expandVertically(
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow
+                                )
+                            ) + fadeIn(tween(220)),
+                            exit = shrinkVertically(
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow
+                                )
+                            ) + fadeOut(tween(180)),
                             modifier = if (controllerFullScreen) Modifier.weight(1f) else Modifier
                         ) {
                             if (controllerFullScreen) {

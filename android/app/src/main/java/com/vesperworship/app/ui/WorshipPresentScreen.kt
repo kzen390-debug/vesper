@@ -36,6 +36,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import android.content.Context
+import android.content.Intent
+import android.provider.Settings
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import org.json.JSONArray
@@ -136,6 +138,8 @@ fun WorshipPresentScreen(
         }
     }
 
+    var showCastDialog by remember { mutableStateOf(false) }
+    val wpTopContext = LocalContext.current
     val outputActive = state.liveStatus == "LIVE" || state.lanRunning
 
     fun requestLeave() {
@@ -189,9 +193,38 @@ fun WorshipPresentScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            val isCasting = hasExternalDisplay || state.lanRunning
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = if (isCasting) StageChampagneFill else Color.White.copy(alpha = 0.08f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isCasting) StageChampagne.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.14f)
+                                ),
+                                modifier = Modifier.clickable { showCastDialog = true }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        if (isCasting) Icons.Default.CastConnected else Icons.Default.Cast,
+                                        contentDescription = "Cast to TV or Laptop",
+                                        tint = if (isCasting) StageChampagne else TextPrimary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        "Cast",
+                                        color = if (isCasting) StageChampagne else TextPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
                             StatusBadgePill(
-                                label = if (hasExternalDisplay) "HDMI" else "LOCAL",
-                                active = hasExternalDisplay,
+                                label = if (hasExternalDisplay) "TV/HDMI" else if (state.lanRunning) "LAN" else "LOCAL",
+                                active = isCasting,
                                 activeColor = StageChampagne
                             )
                         }
@@ -459,6 +492,156 @@ fun WorshipPresentScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showCustomIntervalDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showCastDialog) {
+        val castClipboard = LocalClipboardManager.current
+        val castLanIp = remember { wifiOrHotspotLanIp(wpTopContext) }
+        val castLanUrl = if (state.lanToken.isNotBlank()) "http://$castLanIp:${state.lanPort}/?token=${state.lanToken}" else "http://$castLanIp:${state.lanPort}"
+        var castUrlCopied by remember { mutableStateOf(false) }
+
+        AlertDialog(
+            onDismissRequest = { showCastDialog = false },
+            containerColor = Color(0xFF10151F),
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(
+                        if (hasExternalDisplay || state.lanRunning) Icons.Default.CastConnected else Icons.Default.Cast,
+                        contentDescription = null,
+                        tint = StageChampagne,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column {
+                        Text("Cast to TV & Laptop", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+                        Text("Project clean worship lyrics while keeping controls on your phone", color = TextSecondary, fontSize = 11.5.sp)
+                    }
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xCC161C27),
+                        border = BorderStroke(1.dp, if (hasExternalDisplay) StageChampagne.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.12f))
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("Smart TV / Wireless Display", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
+                                Text(
+                                    if (hasExternalDisplay) "CONNECTED" else "READY",
+                                    color = if (hasExternalDisplay) StageChampagne else TextTertiary,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Text(
+                                if (hasExternalDisplay) {
+                                    "External display detected. Vesper is automatically projecting the clean stage screen to your TV."
+                                } else {
+                                    "Connect to a Smart TV, Chromecast, Miracast, or Windows Wireless Display. Vesper automatically detects it as a dedicated stage screen."
+                                },
+                                color = TextSecondary,
+                                fontSize = 11.5.sp
+                            )
+                            Button(
+                                onClick = {
+                                    runCatching {
+                                        wpTopContext.startActivity(Intent(Settings.ACTION_CAST_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    }.onFailure {
+                                        runCatching {
+                                            wpTopContext.startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                        }
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = StageChampagne, contentColor = Color(0xFF0B0E11)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Cast, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Open Wireless Cast Settings", fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
+                            }
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xCC161C27),
+                        border = BorderStroke(1.dp, if (state.lanRunning) StageChampagne.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.12f))
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("Laptop / TV Browser Cast", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
+                                    Text("Open on any laptop or Smart TV browser on the same Wi-Fi", color = TextSecondary, fontSize = 11.5.sp)
+                                }
+                                Switch(
+                                    checked = state.lanRunning,
+                                    onCheckedChange = { enable ->
+                                        if (enable) VesperNative.startLanServer(state.lanPort) else VesperNative.stopLanServer()
+                                        onApplyJson(VesperNative.getStateJson())
+                                    }
+                                )
+                            }
+                            if (state.lanRunning) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    VesperQrCodeBox(content = castLanUrl, size = 148.dp)
+                                    if (state.lanToken.isNotBlank()) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("Access Code: ${state.lanToken}", color = StageChampagne, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                            TextButton(onClick = { onApplyJson(VesperNative.rotateLanToken()) }) {
+                                                Text("New Code", color = TextSecondary, fontSize = 11.5.sp)
+                                            }
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFF0B0E11))
+                                            .border(1.dp, StageChampagne.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                castClipboard.setText(AnnotatedString(castLanUrl))
+                                                castUrlCopied = true
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            castLanUrl,
+                                            color = StageChampagne,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(if (castUrlCopied) "Copied" else "Copy", color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showCastDialog = false }) {
+                    Text("Done", color = StageChampagne, fontWeight = FontWeight.SemiBold)
+                }
             }
         )
     }
@@ -2975,11 +3158,31 @@ private fun MoreOperatorTab(state: VesperUiState, hasExternalDisplay: Boolean, o
                             }
                         }
                     }
-                    Text(
-                        if (hasExternalDisplay) "External HDMI / Wireless Display: Connected" else "External Display: Not connected",
-                        color = if (hasExternalDisplay) StageChampagne else TextSecondary,
-                        fontSize = 12.sp
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            if (hasExternalDisplay) "External HDMI / Wireless Cast: Connected" else "Wireless TV / External Display: Not connected",
+                            color = if (hasExternalDisplay) StageChampagne else TextSecondary,
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = {
+                            runCatching {
+                                wpContext.startActivity(Intent(Settings.ACTION_CAST_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }.onFailure {
+                                runCatching {
+                                    wpContext.startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                }
+                            }
+                        }) {
+                            Icon(Icons.Default.Cast, contentDescription = null, tint = StageChampagne, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Cast TV", color = StageChampagne, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                 }
             }
         }
