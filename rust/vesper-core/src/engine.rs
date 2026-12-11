@@ -264,7 +264,9 @@ impl VesperEngine {
                 for h in &mut self.hymns {
                     let has_bare_num_stanza = h.body.split("\n\n").any(|block| {
                         let t = block.trim();
-                        !t.is_empty() && t.len() <= 3 && t.chars().all(|c| c.is_ascii_digit() || c == '.')
+                        !t.is_empty()
+                            && t.len() <= 3
+                            && t.chars().all(|c| c.is_ascii_digit() || c == '.')
                     });
                     if (h.id.starts_with("hymn-ohm-") && has_bare_num_stanza)
                         || (h.id == "hymn-ghs-105" && !h.body.contains("\n\n"))
@@ -296,8 +298,12 @@ impl VesperEngine {
                     self.choir_songs = data.choir_songs;
                     let defaults = default_choir_songs(None);
                     for def_song in &defaults {
-                        if let Some(existing) = self.choir_songs.iter_mut().find(|s| s.id == def_song.id) {
-                            if existing.lyrics.trim().is_empty() && !def_song.lyrics.trim().is_empty() {
+                        if let Some(existing) =
+                            self.choir_songs.iter_mut().find(|s| s.id == def_song.id)
+                        {
+                            if existing.lyrics.trim().is_empty()
+                                && !def_song.lyrics.trim().is_empty()
+                            {
                                 existing.lyrics = def_song.lyrics.clone();
                             }
                         }
