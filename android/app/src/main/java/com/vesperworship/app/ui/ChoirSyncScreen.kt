@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -740,8 +741,12 @@ fun ChoirSyncScreen(
         if (isBusy) confirmExit = true else onBackHome()
     }
 
-    BackHandler(enabled = isBusy) {
-        confirmExit = true
+    BackHandler(enabled = dockStage == 2 || isBusy) {
+        if (dockStage == 2) {
+            dockStage = 1
+        } else {
+            confirmExit = true
+        }
     }
 
     DisposableEffect(Unit) {
@@ -1188,6 +1193,37 @@ fun ChoirSyncScreen(
                 }
 
                 // BOTTOM: 3-Stage Collapsible Smoked-Glass Transport Controller Dock (Collapsed -> Controls/EQ/Members -> Full Screen Lyrics)
+                val dockSwipeThresholdPx = with(LocalDensity.current) { 36.dp.toPx() }
+                val dockDragModifier = Modifier.pointerInput(dockSwipeThresholdPx) {
+                    var dragAccum = 0f
+                    var gestureConsumed = false
+                    detectVerticalDragGestures(
+                        onDragStart = {
+                            dragAccum = 0f
+                            gestureConsumed = false
+                        },
+                        onDragEnd = {
+                            dragAccum = 0f
+                            gestureConsumed = false
+                        },
+                        onDragCancel = {
+                            dragAccum = 0f
+                            gestureConsumed = false
+                        },
+                        onVerticalDrag = { _, dragAmount ->
+                            if (gestureConsumed) return@detectVerticalDragGestures
+                            dragAccum += dragAmount
+                            if (dragAccum < -dockSwipeThresholdPx) {
+                                dockStage = (dockStage + 1).coerceAtMost(2)
+                                gestureConsumed = true
+                            } else if (dragAccum > dockSwipeThresholdPx) {
+                                dockStage = (dockStage - 1).coerceAtLeast(0)
+                                if (dockStage == 0) dockPanel = 0
+                                gestureConsumed = true
+                            }
+                        }
+                    )
+                }
                 GlassSurface(
                     shape = RoundedCornerShape(topStart = if (controllerFullScreen) 0.dp else 24.dp, topEnd = if (controllerFullScreen) 0.dp else 24.dp),
                     tint = if (isHosting) Color(0xED0E1B30) else Color(0xED0D131F),
@@ -1203,43 +1239,14 @@ fun ChoirSyncScreen(
                             )
                         )
                         .navigationBarsPadding()
-                        .pointerInput(Unit) {
-                            var dragAccum = 0f
-                            var gestureConsumed = false
-                            detectVerticalDragGestures(
-                                onDragStart = {
-                                    dragAccum = 0f
-                                    gestureConsumed = false
-                                },
-                                onDragEnd = {
-                                    dragAccum = 0f
-                                    gestureConsumed = false
-                                },
-                                onDragCancel = {
-                                    dragAccum = 0f
-                                    gestureConsumed = false
-                                },
-                                onVerticalDrag = { _, dragAmount ->
-                                    if (gestureConsumed) return@detectVerticalDragGestures
-                                    dragAccum += dragAmount
-                                    if (dragAccum < -44f) {
-                                        dockStage = (dockStage + 1).coerceAtMost(2)
-                                        gestureConsumed = true
-                                    } else if (dragAccum > 44f) {
-                                        dockStage = (dockStage - 1).coerceAtLeast(0)
-                                        if (dockStage == 0) dockPanel = 0
-                                        gestureConsumed = true
-                                    }
-                                }
-                            )
-                        }
                 ) {
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         // Gesture drag handle pill (requires 2 deliberate swipes up: 0->1, then 1->2)
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 2.dp, bottom = 2.dp),
+                                .then(dockDragModifier)
+                                .padding(top = 6.dp, bottom = 6.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Box(
@@ -3145,9 +3152,10 @@ fun ChoirSyncScreen(
         )
     }
 
-    if (showListenerShareQr && connectedHostIp != null) {
+    val activeShareHostIp = connectedHostIp
+    if (showListenerShareQr && activeShareHostIp != null) {
         val shareClipboard = LocalClipboardManager.current
-        val shareHostIp = connectedHostIp!!
+        val shareHostIp = activeShareHostIp
         val shareCode = remoteSession?.pairingCode?.ifBlank { pairingCodeInput } ?: pairingCodeInput
         val shareUrl = if (shareCode.isNotBlank()) {
             "vesper://choirsync?host=$shareHostIp&port=$connectedHostPort&code=$shareCode"
@@ -3165,7 +3173,9 @@ fun ChoirSyncScreen(
             },
             text = {
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
