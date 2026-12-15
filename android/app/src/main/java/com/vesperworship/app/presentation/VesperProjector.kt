@@ -36,7 +36,9 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
     private lateinit var titleView: TextView
     private lateinit var bodyView: TextView
     private var cachedBgPath: String = ""
+    private var cachedBgBitmap: Bitmap? = null
     private var cachedBgDrawable: LayerDrawable? = null
+    private var emblemBitmap: Bitmap? = null
 
     private fun applyBackground(bgColor: Int, customBgPath: String, blackout: Boolean) {
         if (blackout) {
@@ -57,7 +59,14 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
                         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
                         val bmp = BitmapFactory.decodeFile(f.absolutePath, opts)
                         if (bmp != null) {
-                            LayerDrawable(arrayOf(BitmapDrawable(context.resources, bmp), ColorDrawable(Color.parseColor("#8806090E"))))
+                            val prevBmp = cachedBgBitmap
+                            cachedBgBitmap = bmp
+                            val drawable = LayerDrawable(arrayOf(BitmapDrawable(context.resources, bmp), ColorDrawable(Color.parseColor("#8806090E"))))
+                            root.background = drawable
+                            if (prevBmp != null && prevBmp !== bmp && !prevBmp.isRecycled) {
+                                prevBmp.recycle()
+                            }
+                            drawable
                         } else null
                     }
                 }.getOrNull()
@@ -68,8 +77,12 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
                 return
             }
         } else if (cachedBgPath.isNotEmpty() || cachedBgDrawable != null) {
+            root.setBackgroundColor(bgColor)
             cachedBgPath = ""
             cachedBgDrawable = null
+            cachedBgBitmap?.takeIf { !it.isRecycled }?.recycle()
+            cachedBgBitmap = null
+            return
         }
         root.setBackgroundColor(bgColor)
     }
@@ -109,6 +122,7 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
             }
             c.drawRoundRect(RectF(4f, 4f, 252f, 252f), 56f, 56f, borderPaint)
         }
+        emblemBitmap = emblemBmp
         logoView = ImageView(context).apply {
             setImageBitmap(emblemBmp)
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -388,5 +402,21 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
                 bodyView.text = "Standby — Ready for projection"
             }
         }
+    }
+
+    override fun onStop() {
+        if (::root.isInitialized) {
+            root.background = null
+        }
+        if (::logoView.isInitialized) {
+            logoView.setImageDrawable(null)
+        }
+        cachedBgDrawable = null
+        cachedBgPath = ""
+        cachedBgBitmap?.takeIf { !it.isRecycled }?.recycle()
+        cachedBgBitmap = null
+        emblemBitmap?.takeIf { !it.isRecycled }?.recycle()
+        emblemBitmap = null
+        super.onStop()
     }
 }
