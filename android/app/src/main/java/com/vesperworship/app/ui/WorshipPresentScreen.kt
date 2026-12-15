@@ -498,9 +498,12 @@ fun WorshipPresentScreen(
 
     if (showCastDialog) {
         val castClipboard = LocalClipboardManager.current
-        val castLanIp = remember { wifiOrHotspotLanIp(wpTopContext) }
+        val castScope = rememberCoroutineScope()
+        val castLanIp = remember(showCastDialog, state.lanRunning, state.lanToken) {
+            wifiOrHotspotLanIp(wpTopContext)
+        }
         val castLanUrl = if (state.lanToken.isNotBlank()) "http://$castLanIp:${state.lanPort}/?token=${state.lanToken}" else "http://$castLanIp:${state.lanPort}"
-        var castUrlCopied by remember { mutableStateOf(false) }
+        var castUrlCopied by remember(castLanUrl) { mutableStateOf(false) }
 
         AlertDialog(
             onDismissRequest = { showCastDialog = false },
@@ -582,8 +585,13 @@ fun WorshipPresentScreen(
                                 Switch(
                                     checked = state.lanRunning,
                                     onCheckedChange = { enable ->
-                                        if (enable) VesperNative.startLanServer(state.lanPort) else VesperNative.stopLanServer()
-                                        onApplyJson(VesperNative.getStateJson())
+                                        castScope.launch {
+                                            val updatedJson = withContext(Dispatchers.IO) {
+                                                if (enable) VesperNative.startLanServer(state.lanPort) else VesperNative.stopLanServer()
+                                                VesperNative.getStateJson()
+                                            }
+                                            onApplyJson(updatedJson)
+                                        }
                                     }
                                 )
                             }
