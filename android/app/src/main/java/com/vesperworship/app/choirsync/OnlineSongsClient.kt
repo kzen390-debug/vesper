@@ -129,7 +129,7 @@ object OnlineSongsClient {
             .replace("&mdash;", "—")
             .replace("&ndash;", "–")
             .replace("&hellip;", "…")
-        return Regex("&#(\d+);").replace(named) { m ->
+        return Regex("&#(\\d+);").replace(named) { m ->
             val cp = m.groupValues[1].toIntOrNull()
             if (cp != null && cp in 32..0xFFFF) cp.toChar().toString() else m.value
         }
