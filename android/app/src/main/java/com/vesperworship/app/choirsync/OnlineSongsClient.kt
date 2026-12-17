@@ -137,14 +137,11 @@ object OnlineSongsClient {
 
     internal fun parseHymnalNetHtml(html: String, urlPath: String): OnlineSongResult? {
         val titleMatch = Regex("<title>([^<]+)</title>", RegexOption.IGNORE_CASE).find(html)
-        val rawTitle = decodeHtmlEntities(
-            titleMatch?.groupValues?.getOrNull(1)
-                ?.substringBefore("|")
-                ?.substringBefore("\u2013")
-                ?.substringBefore(" - ")
-                ?.trim()
-                .orEmpty()
-        )
+        val rawTitle = decodeHtmlEntities(titleMatch?.groupValues?.getOrNull(1).orEmpty())
+            .substringBefore("|")
+            .substringBefore("\u2013")
+            .substringBefore(" - ")
+            .trim()
         if (rawTitle.isBlank()) return null
 
         val authorMatch = Regex("""By\s+([^.<"'\n]{2,60})""", RegexOption.IGNORE_CASE)
