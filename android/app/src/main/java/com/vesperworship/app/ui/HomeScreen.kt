@@ -626,7 +626,8 @@ fun VesperHomeScreen(
                     ) {
                         Text(
                             if (isBusy) {
-                                "Downloading ${(downloadProgress!! * 100f).toInt().coerceIn(0, 100)}%"
+                                val pct = ((downloadProgress ?: 0f) * 100f).toInt().coerceIn(0, 100)
+                                "Downloading $pct%"
                             } else if (updateInfo.isNewer) {
                                 "Install ${updateInfo.tagName}"
                             } else {
