@@ -152,4 +152,21 @@ class ChoirSyncToolsTest {
         assertEquals("Hymnal.net", parsed.album)
         assertEquals(2, parsed.plainLyrics.split("\n\n").size)
     }
+
+    @Test
+    fun parseHymnalNetHtml_decodesNumericAndTypographicEntities() {
+        val html = """
+            <html><head>
+            <title>O Come, O Come &amp; Rejoice&#8217;s Song &ndash; Hymns 10 | hymnal.net</title>
+            <meta name="description" content="Hymns 10 By Isaac Watts &amp; Co." />
+            </head><body>
+            <div data-type="verse"><div class="text-container">&ldquo;Praise Him&rsquo;s name&rdquo; &mdash; &#8217;tis sweet!</div></div>
+            </body></html>
+        """.trimIndent()
+        val parsed = OnlineSongsClient.parseHymnalNetHtml(html, "/en/hymn/h/10")
+        assertNotNull(parsed)
+        assertEquals("O Come, O Come & Rejoice\u2019s Song", parsed!!.title)
+        assertTrue(parsed.plainLyrics.contains("Praise Him's name"))
+        assertTrue(parsed.plainLyrics.contains("—"))
+    }
 }

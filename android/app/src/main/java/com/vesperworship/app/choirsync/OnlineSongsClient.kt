@@ -114,33 +114,52 @@ object OnlineSongsClient {
         }
     }
 
+    private fun decodeHtmlEntities(input: String): String {
+        val named = input
+            .replace("&nbsp;", " ")
+            .replace("&amp;", "&")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&#039;", "'")
+            .replace("&apos;", "'")
+            .replace("&rsquo;", "'")
+            .replace("&lsquo;", "'")
+            .replace("&rdquo;", "\"")
+            .replace("&ldquo;", "\"")
+            .replace("&mdash;", "—")
+            .replace("&ndash;", "–")
+            .replace("&hellip;", "…")
+        return Regex("&#(\\d+);").replace(named) { m ->
+            val cp = m.groupValues[1].toIntOrNull()
+            if (cp != null && cp in 32..0xFFFF) cp.toChar().toString() else m.value
+        }
+    }
+
     internal fun parseHymnalNetHtml(html: String, urlPath: String): OnlineSongResult? {
         val titleMatch = Regex("<title>([^<]+)</title>", RegexOption.IGNORE_CASE).find(html)
-        val rawTitle = titleMatch?.groupValues?.getOrNull(1)
-            ?.substringBefore("|")
-            ?.substringBefore("\u2013")
-            ?.substringBefore(" - ")
-            ?.trim()
-            .orEmpty()
+        val rawTitle = decodeHtmlEntities(titleMatch?.groupValues?.getOrNull(1).orEmpty())
+            .substringBefore("|")
+            .substringBefore("\u2013")
+            .substringBefore(" - ")
+            .trim()
         if (rawTitle.isBlank()) return null
 
         val authorMatch = Regex("""By\s+([^.<"'\n]{2,60})""", RegexOption.IGNORE_CASE)
             .find(html.take(6000))
-        val author = authorMatch?.groupValues?.getOrNull(1)?.trim().orEmpty().ifBlank { "Christian Hymnal" }
+        val author = decodeHtmlEntities(
+            authorMatch?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        ).ifBlank { "Christian Hymnal" }
 
         val stanzaRegex = Regex(
             """<div\s+class="text-container"[^>]*>(.*?)</div>""",
             setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
         )
         val stanzas = stanzaRegex.findAll(html).mapNotNull { m ->
-            val block = m.groupValues[1]
-                .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
-                .replace(Regex("""<[^>]+>"""), "")
-                .replace("&nbsp;", " ")
-                .replace("&amp;", "&")
-                .replace("&quot;", "\"")
-                .replace("&#39;", "'")
-                .replace("&apos;", "'")
+            val block = decodeHtmlEntities(
+                m.groupValues[1]
+                    .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
+                    .replace(Regex("""<[^>]+>"""), "")
+            )
                 .replace("\u2060", "")
                 .replace("\u200C", "")
                 .lines()
@@ -177,13 +196,13 @@ object OnlineSongsClient {
             setRequestProperty("User-Agent", "VesperWorship/2.5 (Vesper Android App)")
             setRequestProperty("Accept", "text/html")
         }
-        val code = conn.responseCode
-        if (code !in 200..299) {
+        val searchHtml = try {
+            val code = conn.responseCode
+            if (code !in 200..299) return emptyList()
+            conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
             conn.disconnect()
-            return emptyList()
         }
-        val searchHtml = conn.inputStream.bufferedReader().use { it.readText() }
-        conn.disconnect()
 
         val hrefRegex = Regex("""href="(/en/hymn/[a-zA-Z0-9/_-]+)"""")
         val paths = hrefRegex.findAll(searchHtml)
@@ -203,11 +222,14 @@ object OnlineSongsClient {
                     setRequestProperty("User-Agent", "VesperWorship/2.5 (Vesper Android App)")
                     setRequestProperty("Accept", "text/html")
                 }
-                if (pageConn.responseCode in 200..299) {
-                    val html = pageConn.inputStream.bufferedReader().use { it.readText() }
-                    parseHymnalNetHtml(html, path)?.let { results.add(it) }
+                try {
+                    if (pageConn.responseCode in 200..299) {
+                        val html = pageConn.inputStream.bufferedReader().use { it.readText() }
+                        parseHymnalNetHtml(html, path)?.let { results.add(it) }
+                    }
+                } finally {
+                    pageConn.disconnect()
                 }
-                pageConn.disconnect()
             }
         }
         return results

@@ -82,10 +82,12 @@ fun VesperQrScannerDialog(
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
     var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     val delivered = remember { AtomicBoolean(false) }
+    val disposed = remember { AtomicBoolean(false) }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
 
     DisposableEffect(Unit) {
         onDispose {
+            disposed.set(true)
             runCatching { boundCamera?.cameraControl?.enableTorch(false) }
             runCatching { cameraProvider?.unbindAll() }
             analysisExecutor.shutdown()
@@ -120,8 +122,13 @@ fun VesperQrScannerDialog(
                         }
                         val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
                         cameraProviderFuture.addListener({
+                            if (disposed.get() || analysisExecutor.isShutdown) return@addListener
                             runCatching {
                                 val provider = cameraProviderFuture.get()
+                                if (disposed.get() || analysisExecutor.isShutdown) {
+                                    provider.unbindAll()
+                                    return@runCatching
+                                }
                                 cameraProvider = provider
                                 val preview = Preview.Builder().build().also {
                                     it.surfaceProvider = previewView.surfaceProvider
@@ -144,7 +151,7 @@ fun VesperQrScannerDialog(
                                                     val decoded = decodeQrFromImageProxy(proxy, reader)
                                                     if (!decoded.isNullOrBlank() && delivered.compareAndSet(false, true)) {
                                                         ContextCompat.getMainExecutor(ctx).execute {
-                                                            onResult(decoded)
+                                                            if (!disposed.get()) onResult(decoded)
                                                         }
                                                     }
                                                 }

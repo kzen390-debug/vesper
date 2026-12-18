@@ -387,6 +387,8 @@ fun VesperCompactScrubber(
 ) {
     val clamped = fraction.coerceIn(0f, 1f)
     var dragging by remember { mutableStateOf(false) }
+    val currentOnScrub by rememberUpdatedState(onScrub)
+    val currentOnScrubFinished by rememberUpdatedState(onScrubFinished)
     val thumbRadius by animateDpAsState(
         targetValue = if (dragging) 11.dp else 6.5.dp,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
@@ -404,9 +406,10 @@ fun VesperCompactScrubber(
             .pointerInput(enabled) {
                 if (!enabled) return@pointerInput
                 detectTapGestures { offset ->
-                    val f = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                    onScrub(f)
-                    onScrubFinished()
+                    val w = size.width.toFloat().coerceAtLeast(1f)
+                    val f = (offset.x / w).coerceIn(0f, 1f)
+                    currentOnScrub(f)
+                    currentOnScrubFinished()
                 }
             }
             .pointerInput(enabled) {
@@ -414,19 +417,21 @@ fun VesperCompactScrubber(
                 detectHorizontalDragGestures(
                     onDragStart = { offset ->
                         dragging = true
-                        onScrub((offset.x / size.width.toFloat()).coerceIn(0f, 1f))
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        currentOnScrub((offset.x / w).coerceIn(0f, 1f))
                     },
                     onDragEnd = {
                         dragging = false
-                        onScrubFinished()
+                        currentOnScrubFinished()
                     },
                     onDragCancel = {
                         dragging = false
-                        onScrubFinished()
+                        currentOnScrubFinished()
                     },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
-                        onScrub((change.position.x / size.width.toFloat()).coerceIn(0f, 1f))
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        currentOnScrub((change.position.x / w).coerceIn(0f, 1f))
                     }
                 )
             },
