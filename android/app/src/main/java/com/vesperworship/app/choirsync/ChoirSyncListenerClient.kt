@@ -759,27 +759,28 @@ object ChoirSyncListenerClient {
                         setRequestProperty("Authorization", "Bearer $authToken")
                     }
                 }
-                val code = conn.responseCode
-                if (code !in 200..299) {
-                    val errBody = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty()
+                try {
+                    val code = conn.responseCode
+                    if (code !in 200..299) {
+                        val errBody = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty()
+                        val errJson = runCatching { JSONObject(errBody) }.getOrNull()
+                        val status = errJson?.optString("status", "").orEmpty()
+                        val errMsg = errJson?.optString("error", "").orEmpty()
+                        if (code == 403 && status.equals("Pending", ignoreCase = true)) {
+                            throw PendingApprovalException(errMsg.ifBlank { "Waiting for host approval" })
+                        }
+                        if ((code == 401 || code == 403) && errMsg.contains("pairing code", ignoreCase = true)) {
+                            throw InvalidPairingCodeException(errMsg)
+                        }
+                        if (code == 401 || code == 403) {
+                            throw UnauthorizedSessionException(errMsg.ifBlank { "HTTP $code" })
+                        }
+                        error(errMsg.ifBlank { "HTTP $code" })
+                    }
+                    return conn.inputStream.bufferedReader().use { it.readText() }
+                } finally {
                     conn.disconnect()
-                    val errJson = runCatching { JSONObject(errBody) }.getOrNull()
-                    val status = errJson?.optString("status", "").orEmpty()
-                    val errMsg = errJson?.optString("error", "").orEmpty()
-                    if (code == 403 && status.equals("Pending", ignoreCase = true)) {
-                        throw PendingApprovalException(errMsg.ifBlank { "Waiting for host approval" })
-                    }
-                    if ((code == 401 || code == 403) && errMsg.contains("pairing code", ignoreCase = true)) {
-                        throw InvalidPairingCodeException(errMsg)
-                    }
-                    if (code == 401 || code == 403) {
-                        throw UnauthorizedSessionException(errMsg.ifBlank { "HTTP $code" })
-                    }
-                    error(errMsg.ifBlank { "HTTP $code" })
                 }
-                val text = conn.inputStream.bufferedReader().use { it.readText() }
-                conn.disconnect()
-                return text
             } catch (e: PendingApprovalException) {
                 throw e
             } catch (e: InvalidPairingCodeException) {
