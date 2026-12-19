@@ -1937,6 +1937,7 @@ private fun SongsOperatorTab(state: VesperUiState, onApply: (String) -> Unit, is
     var author by remember { mutableStateOf("") }
     var body by remember { mutableStateOf("") }
     var viewingHymn by remember { mutableStateOf<HymnUi?>(null) }
+    var viewingOnlineSong by remember { mutableStateOf<OnlineSongResult?>(null) }
     var editingHymn by remember { mutableStateOf<HymnUi?>(null) }
 
     var onlineQuery by remember { mutableStateOf("") }
@@ -1976,6 +1977,187 @@ private fun SongsOperatorTab(state: VesperUiState, onApply: (String) -> Unit, is
         }
     }
 
+    val openLocalHymn = viewingHymn?.let { opened ->
+        state.hymns.firstOrNull { it.id == opened.id } ?: opened
+    }
+    val openOnlineSong = viewingOnlineSong
+    val hasOpenSongPage = openLocalHymn != null || openOnlineSong != null
+
+    BackHandler(enabled = hasOpenSongPage) {
+        viewingHymn = null
+        viewingOnlineSong = null
+    }
+
+    if (hasOpenSongPage) {
+        val pageTitle = openLocalHymn?.title ?: openOnlineSong?.title.orEmpty()
+        val pageAuthor = openLocalHymn?.author?.ifBlank { "Classic Hymnal" }
+            ?: listOf(openOnlineSong?.artist.orEmpty(), openOnlineSong?.album.orEmpty())
+                .filter { it.isNotBlank() }
+                .joinToString(" · ")
+                .ifBlank { "Online Catalog" }
+        val pageBody = openLocalHymn?.body ?: openOnlineSong?.let {
+            OnlineSongsClient.formatLyricsIntoStanzas(it.plainLyrics.ifBlank { it.syncedLyrics })
+        }.orEmpty()
+        val pageStanzas = remember(pageBody) {
+            pageBody.replace("\r\n", "\n")
+                .split(Regex("\n\\s*\n"))
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .ifEmpty { listOf(pageBody.trim()).filter { it.isNotEmpty() } }
+        }
+        val onlineSongKey = openOnlineSong?.let {
+            "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}"
+        }
+        val onlineAlreadySaved = openOnlineSong != null && (
+            savedOnlineIds.contains(openOnlineSong.id) ||
+                (onlineSongKey != null && localSongKeySet.contains(onlineSongKey))
+            )
+
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = StageSmokedCard,
+                border = BorderStroke(1.dp, StageChampagne.copy(alpha = 0.24f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color.White.copy(alpha = 0.08f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                            modifier = Modifier.clickable {
+                                viewingHymn = null
+                                viewingOnlineSong = null
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back to Songs",
+                                    tint = StageChampagne,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text("Songs", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                pageTitle,
+                                color = TextPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                pageAuthor,
+                                color = StageChampagne,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (openLocalHymn != null) {
+                            IconButton(onClick = { editingHymn = openLocalHymn }) {
+                                Icon(Icons.Default.Edit, contentDescription = "Edit Lyrics", tint = StageChampagne, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (openOnlineSong != null && !onlineAlreadySaved && pageBody.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    savedOnlineIds = savedOnlineIds + openOnlineSong.id
+                                    onApply(VesperNative.upsertHymn("", openOnlineSong.title.trim(), openOnlineSong.artist.trim(), pageBody))
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Icon(Icons.Default.DownloadDone, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Save Offline", fontSize = 12.sp)
+                            }
+                        } else if (onlineAlreadySaved) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color(0x2810B981),
+                                border = BorderStroke(1.dp, Color(0x6610B981))
+                            ) {
+                                Text(
+                                    "Saved Offline",
+                                    color = Color(0xFF34D399),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        if (!isLibraryMode && pageBody.isNotBlank()) {
+                            TextButton(
+                                onClick = {
+                                    onApply(VesperNative.addServiceItem("HYMN", pageTitle.trim(), pageAuthor.trim(), pageBody))
+                                }
+                            ) {
+                                Text("+ Service", fontSize = 12.sp, color = TextSecondary)
+                            }
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (pageBody.isNotBlank()) {
+                            StagePrimaryPill("Show Live") {
+                                onApply(VesperNative.publishDirect(pageTitle.trim(), pageAuthor.trim(), pageBody, "HYMN"))
+                            }
+                        }
+                    }
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(bottom = 18.dp)
+            ) {
+                items(pageStanzas.withIndex().toList(), key = { it.index }) { indexed ->
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = StageSmokedCard,
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.11f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                "STANZA ${indexed.index + 1} OF ${pageStanzas.size}",
+                                color = StageChampagne.copy(alpha = 0.85f),
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                indexed.value,
+                                color = TextPrimary,
+                                fontFamily = FontFamily.Serif,
+                                fontSize = 16.5.sp,
+                                lineHeight = 25.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    } else {
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Row(
@@ -2105,6 +2287,12 @@ private fun SongsOperatorTab(state: VesperUiState, onApply: (String) -> Unit, is
                                 }
                             } else {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    OutlinedButton(
+                                        onClick = { viewingHymn = hymn },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Text("Open Song", fontSize = 12.sp, color = TextPrimary)
+                                    }
                                     TextButton(onClick = { onApply(VesperNative.addServiceItem("HYMN", hymn.title, hymn.author, hymn.body)) }) {
                                         Text("+ Service", fontSize = 12.sp, color = TextSecondary)
                                     }
@@ -2233,7 +2421,7 @@ private fun SongsOperatorTab(state: VesperUiState, onApply: (String) -> Unit, is
                             }
                             val songKey = "${song.title.trim().lowercase()}|${song.artist.trim().lowercase()}"
                             val alreadySaved = savedOnlineIds.contains(song.id) || localSongKeySet.contains(songKey)
-                            Surface(shape = RoundedCornerShape(16.dp), color = StageSmokedCard, border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)), modifier = Modifier.fillMaxWidth()) {
+                            Surface(shape = RoundedCornerShape(16.dp), color = StageSmokedCard, border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)), modifier = Modifier.fillMaxWidth().clickable { if (cleanLyrics.isNotBlank()) viewingOnlineSong = song }) {
                                 Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
@@ -2276,6 +2464,12 @@ private fun SongsOperatorTab(state: VesperUiState, onApply: (String) -> Unit, is
                                             }
                                         }
                                         if (cleanLyrics.isNotBlank()) {
+                                            OutlinedButton(
+                                                onClick = { viewingOnlineSong = song },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Text("Open Song", fontSize = 12.sp, color = TextPrimary)
+                                            }
                                             StagePrimaryPill("Show Live") {
                                                 onApply(VesperNative.publishDirect(song.title.trim(), song.artist.trim(), cleanLyrics, "HYMN"))
                                             }
@@ -2289,46 +2483,6 @@ private fun SongsOperatorTab(state: VesperUiState, onApply: (String) -> Unit, is
             }
         }
     }
-    viewingHymn?.let { hymn ->
-        AlertDialog(
-            onDismissRequest = { viewingHymn = null },
-            containerColor = SlateCard,
-            title = {
-                Column {
-                    Text(hymn.title, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                    Text(hymn.author.ifBlank { "Classic Hymnal" }, color = StageChampagne, fontSize = 12.sp)
-                }
-            },
-            text = {
-                Column(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        hymn.body,
-                        color = TextPrimary,
-                        fontFamily = FontFamily.Serif,
-                        fontSize = 15.5.sp,
-                        lineHeight = 24.sp
-                    )
-                }
-            },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton(onClick = {
-                        editingHymn = hymn
-                        viewingHymn = null
-                    }) { Text("Edit Lyrics", color = StageChampagne) }
-                    StagePrimaryPill("Show Live") {
-                        onApply(VesperNative.publishDirect(hymn.title, hymn.author, hymn.body, "HYMN"))
-                        viewingHymn = null
-                    }
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { viewingHymn = null }) { Text("Close") }
-            }
-        )
     }
 
     editingHymn?.let { hymn ->

@@ -1,6 +1,9 @@
 package com.vesperworship.app.choirsync
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.net.HttpURLConnection
@@ -96,12 +99,20 @@ object OnlineSongsClient {
                 return@runCatching fetchLrclibUrl("https://lrclib.net/api/search?q=$combined")
             }
             val encoded = URLEncoder.encode(clean.ifBlank { cleanArtist }, "UTF-8")
-            val lrclibResults = runCatching {
-                fetchLrclibUrl("https://lrclib.net/api/search?q=$encoded")
-            }.getOrDefault(emptyList())
-            val hymnalResults = runCatching {
-                searchHymnalNet(clean.ifBlank { cleanArtist })
-            }.getOrDefault(emptyList())
+            val queryText = clean.ifBlank { cleanArtist }
+            val (lrclibResults, hymnalResults) = coroutineScope {
+                val lrclibDeferred = async(Dispatchers.IO) {
+                    runCatching {
+                        fetchLrclibUrl("https://lrclib.net/api/search?q=$encoded")
+                    }.getOrDefault(emptyList())
+                }
+                val hymnalDeferred = async(Dispatchers.IO) {
+                    runCatching {
+                        searchHymnalNet(queryText)
+                    }.getOrDefault(emptyList())
+                }
+                lrclibDeferred.await() to hymnalDeferred.await()
+            }
             val merged = mutableListOf<OnlineSongResult>()
             val seen = HashSet<String>()
             for (item in (hymnalResults + lrclibResults)) {
@@ -183,7 +194,7 @@ object OnlineSongsClient {
         )
     }
 
-    private fun searchHymnalNet(query: String): List<OnlineSongResult> {
+    private suspend fun searchHymnalNet(query: String): List<OnlineSongResult> {
         val clean = query.trim()
         if (clean.length < 2) return emptyList()
         val encoded = URLEncoder.encode(clean, "UTF-8").replace("+", "%20")
@@ -211,28 +222,32 @@ object OnlineSongsClient {
             .take(4)
             .toList()
 
-        val results = mutableListOf<OnlineSongResult>()
-        for (path in paths) {
-            runCatching {
-                val pageConn = (URL("https://www.hymnal.net$path").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 5_000
-                    readTimeout = 7_000
-                    instanceFollowRedirects = true
-                    setRequestProperty("User-Agent", "VesperWorship/2.5 (Vesper Android App)")
-                    setRequestProperty("Accept", "text/html")
+        return coroutineScope {
+            paths.map { path ->
+                async(Dispatchers.IO) {
+                    runCatching {
+                        val pageConn = (URL("https://www.hymnal.net$path").openConnection() as HttpURLConnection).apply {
+                            requestMethod = "GET"
+                            connectTimeout = 5_000
+                            readTimeout = 7_000
+                            instanceFollowRedirects = true
+                            setRequestProperty("User-Agent", "VesperWorship/2.5 (Vesper Android App)")
+                            setRequestProperty("Accept", "text/html")
+                        }
+                        try {
+                            if (pageConn.responseCode in 200..299) {
+                                val html = pageConn.inputStream.bufferedReader().use { it.readText() }
+                                parseHymnalNetHtml(html, path)
+                            } else {
+                                null
+                            }
+                        } finally {
+                            pageConn.disconnect()
+                        }
+                    }.getOrNull()
                 }
-                try {
-                    if (pageConn.responseCode in 200..299) {
-                        val html = pageConn.inputStream.bufferedReader().use { it.readText() }
-                        parseHymnalNetHtml(html, path)?.let { results.add(it) }
-                    }
-                } finally {
-                    pageConn.disconnect()
-                }
-            }
+            }.awaitAll().filterNotNull()
         }
-        return results
     }
 
     /** Cleans common YouTube title noise before querying LRCLIB for matching lyrics. */
