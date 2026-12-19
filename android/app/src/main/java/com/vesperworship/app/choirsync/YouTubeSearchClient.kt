@@ -93,14 +93,16 @@ object YouTubeSearchClient {
             put("params", "EgIQAQ%3D%3D")
         }.toString()
 
-        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload) }
-        val code = conn.responseCode
-        if (code !in 200..299) {
+        val body = try {
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload) }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                error("YouTube search returned HTTP $code")
+            }
+            conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally {
             conn.disconnect()
-            error("YouTube search returned HTTP $code")
         }
-        val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-        conn.disconnect()
         return parseSearchResponseJson(body, maxResults)
     }
 
@@ -117,13 +119,15 @@ object YouTubeSearchClient {
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
             )
         }
-        val code = conn.responseCode
-        if (code !in 200..299) {
+        val html = try {
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                error("YouTube web search returned HTTP $code")
+            }
+            conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally {
             conn.disconnect()
-            error("YouTube web search returned HTTP $code")
         }
-        val html = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-        conn.disconnect()
         val json = extractInitialDataJson(html) ?: error("Unable to parse YouTube search results")
         return parseSearchResponseJson(json, maxResults)
     }
