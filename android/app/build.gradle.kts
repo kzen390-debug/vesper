@@ -6,8 +6,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val vesperVersionCode = (project.findProperty("vesperVersionCode") as String?)?.toIntOrNull() ?: 20511
-val vesperVersionName = (project.findProperty("vesperVersionName") as String?) ?: "2.5.11-dev"
+val vesperVersionCode = (project.findProperty("vesperVersionCode") as String?)?.toIntOrNull() ?: 20512
+val vesperVersionName = (project.findProperty("vesperVersionName") as String?) ?: "2.5.12-dev"
 
 val releaseKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")?.trim().orEmpty()
 val releaseKeystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")?.trim().orEmpty()
