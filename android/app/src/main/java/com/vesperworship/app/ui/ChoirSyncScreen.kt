@@ -2631,7 +2631,10 @@ fun ChoirSyncScreen(
             containerColor = SlateCard,
             title = { Text("New ChoirSync Song", color = TextPrimary) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Song Title") }, singleLine = true)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(value = keySig, onValueChange = { keySig = it }, label = { Text("Key") }, modifier = Modifier.weight(1f), singleLine = true)
@@ -2769,7 +2772,10 @@ fun ChoirSyncScreen(
             containerColor = SlateCard,
             title = { Text("Import Audio • ${song.title}", color = TextPrimary, fontSize = 17.sp) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     VesperSegmentedToggle(
                         options = listOf("YouTube", "File / URL"),
                         selectedIndex = importTab,
@@ -3100,7 +3106,9 @@ fun ChoirSyncScreen(
             title = { Text("ChoirSync Join QR", color = TextPrimary, fontWeight = FontWeight.SemiBold) },
             text = {
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -3432,7 +3440,10 @@ fun ChoirSyncScreen(
             containerColor = SlateCard,
             title = { Text("Edit Song Details", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 17.sp) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     OutlinedTextField(value = editTitle, onValueChange = { editTitle = it }, label = { Text("Song Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(value = editKey, onValueChange = { editKey = it }, label = { Text("Key") }, singleLine = true, modifier = Modifier.weight(1f))
