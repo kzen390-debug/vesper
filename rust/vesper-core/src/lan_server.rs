@@ -327,6 +327,8 @@ pub fn start_server(engine: Arc<Mutex<VesperEngine>>, port: u16) -> bool {
             match listener.accept() {
                 Ok((mut stream, _)) => {
                     let _ = stream.set_read_timeout(Some(Duration::from_millis(600)));
+                    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+                    let _ = stream.set_nodelay(true);
                     let mut buf = [0u8; 2048];
                     let n = stream.read(&mut buf).unwrap_or(0);
                     let req = String::from_utf8_lossy(&buf[..n]);
@@ -443,8 +445,10 @@ pub fn start_server(engine: Arc<Mutex<VesperEngine>>, port: u16) -> bool {
                 Err(_) => thread::sleep(Duration::from_millis(120)),
             }
         }
-        if let Ok(mut g) = engine.lock() {
-            g.lan_running = false;
+        if !SERVER_RUNNING.load(Ordering::SeqCst) {
+            if let Ok(mut g) = engine.lock() {
+                g.lan_running = false;
+            }
         }
     });
     true
