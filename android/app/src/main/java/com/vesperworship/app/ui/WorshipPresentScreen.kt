@@ -765,7 +765,7 @@ private fun StagePreviewCanvas(state: VesperUiState) {
     val scaleFactor = (state.scalePercent.coerceIn(70, 160) / 100f)
     val lineSpacingMult = (state.lineSpacingPct.coerceIn(105, 190) / 100f)
 
-    val customBgBitmap by produceState<ImageBitmap?>(initialValue = null, key1 = state.customBgPath) {
+    val customBgBitmap = produceState<ImageBitmap?>(initialValue = null, key1 = state.customBgPath) {
         value = if (state.customBgPath.isBlank()) {
             null
         } else {
@@ -785,7 +785,7 @@ private fun StagePreviewCanvas(state: VesperUiState) {
                 }.getOrNull()
             }
         }
-    }
+    }.value
 
     BoxWithConstraints(
         modifier = Modifier
