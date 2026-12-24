@@ -68,6 +68,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -764,22 +765,27 @@ private fun StagePreviewCanvas(state: VesperUiState) {
     val scaleFactor = (state.scalePercent.coerceIn(70, 160) / 100f)
     val lineSpacingMult = (state.lineSpacingPct.coerceIn(105, 190) / 100f)
 
-    val customBgBitmap = remember(state.customBgPath) {
-        if (state.customBgPath.isBlank()) null
-        else runCatching {
-            val f = File(state.customBgPath)
-            if (!f.exists()) return@runCatching null
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(f.absolutePath, bounds)
-            var sample = 1
-            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
-            while (maxDim / sample > 1280) {
-                sample *= 2
+    val customBgBitmap = produceState<ImageBitmap?>(initialValue = null, key1 = state.customBgPath) {
+        value = if (state.customBgPath.isBlank()) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val f = File(state.customBgPath)
+                    if (!f.exists()) return@runCatching null
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(f.absolutePath, bounds)
+                    var sample = 1
+                    val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                    while (maxDim / sample > 1280) {
+                        sample *= 2
+                    }
+                    val opts = BitmapFactory.Options().apply { inSampleSize = sample.coerceAtLeast(1) }
+                    BitmapFactory.decodeFile(f.absolutePath, opts)?.asImageBitmap()
+                }.getOrNull()
             }
-            val opts = BitmapFactory.Options().apply { inSampleSize = sample.coerceAtLeast(1) }
-            BitmapFactory.decodeFile(f.absolutePath, opts)?.asImageBitmap()
-        }.getOrNull()
-    }
+        }
+    }.value
 
     BoxWithConstraints(
         modifier = Modifier
@@ -3112,7 +3118,10 @@ private fun ThemesOperatorTab(state: VesperUiState, onApply: (String) -> Unit) {
                                 f.name.startsWith("custom_stage_bg_") && f.name != dest.name
                             }?.forEach { runCatching { it.delete() } }
                             dest.absolutePath
-                        } else null
+                        } else {
+                            runCatching { dest.delete() }
+                            null
+                        }
                     }.getOrNull()
                 }
                 if (savedPath != null) {
