@@ -720,6 +720,7 @@ pub fn start_host_services(
             match tcp_listener.accept() {
                 Ok((mut stream, _)) => {
                     if ACTIVE_TCP_WORKERS.load(Ordering::SeqCst) >= MAX_TCP_WORKERS {
+                        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
                         write_json_response(
                             &mut stream,
                             "503 Service Unavailable",
