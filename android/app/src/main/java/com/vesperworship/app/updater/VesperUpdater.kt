@@ -349,7 +349,12 @@ object VesperUpdater {
                 setRequestProperty("User-Agent", "Vesper-Android/${BuildConfig.VERSION_NAME}")
                 setRequestProperty("Accept", acceptHeader)
             }
-            val code = conn.responseCode
+            val code = try {
+                conn.responseCode
+            } catch (t: Throwable) {
+                conn.disconnect()
+                throw t
+            }
             if (code in listOf(301, 302, 303, 307, 308)) {
                 val loc = conn.getHeaderField("Location")
                 conn.disconnect()

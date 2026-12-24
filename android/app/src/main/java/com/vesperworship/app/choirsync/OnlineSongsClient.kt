@@ -46,13 +46,15 @@ object OnlineSongsClient {
             setRequestProperty("User-Agent", "VesperWorship/2.5 (Vesper Android App)")
             setRequestProperty("Accept", "application/json")
         }
-        val code = conn.responseCode
-        if (code !in 200..299) {
+        val body = try {
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                error("Online catalog returned HTTP $code")
+            }
+            conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
             conn.disconnect()
-            error("Online catalog returned HTTP $code")
         }
-        val body = conn.inputStream.bufferedReader().use { it.readText() }
-        conn.disconnect()
 
         val arr = JSONArray(body)
         val list = mutableListOf<OnlineSongResult>()
