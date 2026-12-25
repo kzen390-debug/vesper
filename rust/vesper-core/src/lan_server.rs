@@ -323,6 +323,7 @@ pub fn start_server(engine: Arc<Mutex<VesperEngine>>, port: u16) -> bool {
         g.lan_port = port;
     }
     thread::spawn(move || {
+        let mut bg_cache: Option<(String, Vec<u8>)> = None;
         while SERVER_RUNNING.load(Ordering::SeqCst) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
@@ -358,7 +359,16 @@ pub fn start_server(engine: Arc<Mutex<VesperEngine>>, port: u16) -> bool {
                         });
                         match auth_and_bg {
                             Some((true, bg_path)) if !bg_path.is_empty() => {
-                                if let Ok(bytes) = std::fs::read(&bg_path) {
+                                let cache_hit = bg_cache
+                                    .as_ref()
+                                    .map(|(cached_path, _)| cached_path == &bg_path)
+                                    .unwrap_or(false);
+                                if !cache_hit {
+                                    bg_cache = std::fs::read(&bg_path)
+                                        .ok()
+                                        .map(|bytes| (bg_path.clone(), bytes));
+                                }
+                                if let Some((_, ref bytes)) = bg_cache {
                                     let mime = if bg_path.to_lowercase().ends_with(".png") {
                                         "image/png"
                                     } else {
@@ -370,7 +380,7 @@ pub fn start_server(engine: Arc<Mutex<VesperEngine>>, port: u16) -> bool {
                                         bytes.len()
                                     );
                                     let _ = stream.write_all(hdr.as_bytes());
-                                    let _ = stream.write_all(&bytes);
+                                    let _ = stream.write_all(bytes);
                                     continue;
                                 }
                                 let _ = stream.write_all(
@@ -383,6 +393,7 @@ pub fn start_server(engine: Arc<Mutex<VesperEngine>>, port: u16) -> bool {
                                 );
                             }
                             _ => {
+                                bg_cache = None;
                                 let _ = stream.write_all(
                                     b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                                 );
