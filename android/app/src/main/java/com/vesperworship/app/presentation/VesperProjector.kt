@@ -29,6 +29,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.io.File
+import java.util.concurrent.Executors
 
 class VesperProjector(context: Context, display: Display) : Presentation(context, display) {
     private lateinit var root: LinearLayout
@@ -36,47 +37,79 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
     private lateinit var titleView: TextView
     private lateinit var bodyView: TextView
     private var cachedBgPath: String = ""
+    private var pendingBgPath: String = ""
+    private var bgLoadGen: Int = 0
+    private var lastBlackout: Boolean = false
     private var cachedBgBitmap: Bitmap? = null
     private var cachedBgDrawable: LayerDrawable? = null
     private var emblemBitmap: Bitmap? = null
+    private val bgExecutor = Executors.newSingleThreadExecutor()
 
     private fun applyBackground(bgColor: Int, customBgPath: String, blackout: Boolean) {
+        lastBlackout = blackout
         if (blackout) {
             root.setBackgroundColor(Color.BLACK)
             return
         }
         if (customBgPath.isNotBlank()) {
-            if (customBgPath != cachedBgPath || cachedBgDrawable == null) {
-                cachedBgPath = customBgPath
-                cachedBgDrawable = runCatching {
-                    val f = File(customBgPath)
-                    if (!f.exists()) null else {
-                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        BitmapFactory.decodeFile(f.absolutePath, bounds)
-                        var sample = 1
-                        val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
-                        while (maxDim / sample > 1920) sample *= 2
-                        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                        val bmp = BitmapFactory.decodeFile(f.absolutePath, opts)
-                        if (bmp != null) {
-                            val prevBmp = cachedBgBitmap
-                            cachedBgBitmap = bmp
-                            val drawable = LayerDrawable(arrayOf(BitmapDrawable(context.resources, bmp), ColorDrawable(Color.parseColor("#8806090E"))))
-                            root.background = drawable
-                            if (prevBmp != null && prevBmp !== bmp && !prevBmp.isRecycled) {
-                                prevBmp.recycle()
-                            }
-                            drawable
-                        } else null
-                    }
-                }.getOrNull()
-            }
             val d = cachedBgDrawable
-            if (d != null) {
+            if (customBgPath == cachedBgPath && d != null) {
                 root.background = d
                 return
             }
-        } else if (cachedBgPath.isNotEmpty() || cachedBgDrawable != null) {
+            root.setBackgroundColor(bgColor)
+            if (customBgPath != pendingBgPath) {
+                pendingBgPath = customBgPath
+                val gen = ++bgLoadGen
+                val targetPath = customBgPath
+                runCatching {
+                    bgExecutor.execute {
+                        val bmp = runCatching {
+                            val f = File(targetPath)
+                            if (!f.exists()) null else {
+                                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                BitmapFactory.decodeFile(f.absolutePath, bounds)
+                                var sample = 1
+                                val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                                while (maxDim / sample > 1920) sample *= 2
+                                val opts = BitmapFactory.Options().apply { inSampleSize = sample.coerceAtLeast(1) }
+                                BitmapFactory.decodeFile(f.absolutePath, opts)
+                            }
+                        }.getOrNull()
+                        val posted = ::root.isInitialized && root.post {
+                            if (gen != bgLoadGen || !isShowing) {
+                                bmp?.takeIf { !it.isRecycled }?.recycle()
+                                return@post
+                            }
+                            if (bmp != null) {
+                                val prevBmp = cachedBgBitmap
+                                cachedBgBitmap = bmp
+                                cachedBgPath = targetPath
+                                val drawable = LayerDrawable(
+                                    arrayOf(
+                                        BitmapDrawable(context.resources, bmp),
+                                        ColorDrawable(Color.parseColor("#8806090E"))
+                                    )
+                                )
+                                cachedBgDrawable = drawable
+                                if (!lastBlackout) {
+                                    root.background = drawable
+                                }
+                                if (prevBmp != null && prevBmp !== bmp && !prevBmp.isRecycled) {
+                                    prevBmp.recycle()
+                                }
+                            }
+                        }
+                        if (!posted) {
+                            bmp?.takeIf { !it.isRecycled }?.recycle()
+                        }
+                    }
+                }
+            }
+            return
+        } else if (cachedBgPath.isNotEmpty() || pendingBgPath.isNotEmpty() || cachedBgDrawable != null) {
+            bgLoadGen++
+            pendingBgPath = ""
             root.setBackgroundColor(bgColor)
             cachedBgPath = ""
             cachedBgDrawable = null
@@ -405,6 +438,9 @@ class VesperProjector(context: Context, display: Display) : Presentation(context
     }
 
     override fun onStop() {
+        bgLoadGen++
+        pendingBgPath = ""
+        runCatching { bgExecutor.shutdownNow() }
         if (::root.isInitialized) {
             root.background = null
         }
