@@ -271,7 +271,13 @@ fun VesperInteractiveTutorialDialog(
     var currentStepIndex by remember(initialTopicIndex) { mutableIntStateOf(0) }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (selectedTopicIndex != null && initialTopicIndex == null) {
+                selectedTopicIndex = null
+            } else {
+                onDismiss()
+            }
+        },
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             dismissOnClickOutside = false,
