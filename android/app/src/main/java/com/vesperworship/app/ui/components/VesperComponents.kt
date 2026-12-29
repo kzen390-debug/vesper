@@ -77,36 +77,80 @@ fun VesperAmbientBackground(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
+    val infinite = rememberInfiniteTransition(label = "liquidAmbient")
+    val driftPrimary by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(16000, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "driftPrimary"
+    )
+    val driftSecondary by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(21000, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "driftSecondary"
+    )
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF080B10))
+            .background(Color(0xFF070A0F))
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        accent.copy(alpha = 0.16f),
-                        accent.copy(alpha = 0.05f),
-                        Color.Transparent
-                    ),
-                    center = Offset(size.width * 0.85f, size.height * 0.08f),
-                    radius = size.maxDimension * 0.58f
-                ),
-                center = Offset(size.width * 0.85f, size.height * 0.08f),
-                radius = size.maxDimension * 0.58f
+            val topCenter = Offset(
+                size.width * (0.80f + 0.09f * driftPrimary),
+                size.height * (0.06f + 0.06f * driftSecondary)
             )
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
+                        accent.copy(alpha = 0.21f),
                         accent.copy(alpha = 0.07f),
                         Color.Transparent
                     ),
-                    center = Offset(size.width * 0.12f, size.height * 0.88f),
-                    radius = size.maxDimension * 0.45f
+                    center = topCenter,
+                    radius = size.maxDimension * 0.62f
                 ),
-                center = Offset(size.width * 0.12f, size.height * 0.88f),
-                radius = size.maxDimension * 0.45f
+                center = topCenter,
+                radius = size.maxDimension * 0.62f
+            )
+            val bottomCenter = Offset(
+                size.width * (0.10f + 0.08f * driftSecondary),
+                size.height * (0.86f - 0.05f * driftPrimary)
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        accent.copy(alpha = 0.11f),
+                        Color(0xFF60A5FA).copy(alpha = 0.04f),
+                        Color.Transparent
+                    ),
+                    center = bottomCenter,
+                    radius = size.maxDimension * 0.50f
+                ),
+                center = bottomCenter,
+                radius = size.maxDimension * 0.50f
+            )
+            val causticCenter = Offset(
+                size.width * (0.48f - 0.08f * driftPrimary),
+                size.height * (0.42f + 0.06f * driftSecondary)
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.032f),
+                        Color.Transparent
+                    ),
+                    center = causticCenter,
+                    radius = size.maxDimension * 0.36f
+                ),
+                center = causticCenter,
+                radius = size.maxDimension * 0.36f
             )
         }
         content()
@@ -121,30 +165,39 @@ fun VesperAmbientBackground(
 fun GlassSurface(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(20.dp),
-    tint: Color = Color(0xCC121926),
+    tint: Color = Color(0xBA121A28),
     accentBorder: Color = Color.White,
-    borderAlpha: Float = 0.14f,
+    borderAlpha: Float = 0.18f,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val borderBrush = Brush.verticalGradient(
+    val prismBorderBrush = Brush.linearGradient(
         colors = listOf(
-            accentBorder.copy(alpha = borderAlpha),
-            Color.White.copy(alpha = 0.05f),
-            Color.White.copy(alpha = 0.02f)
+            accentBorder.copy(alpha = (borderAlpha + 0.10f).coerceAtMost(0.70f)),
+            Color.White.copy(alpha = 0.09f),
+            Color.White.copy(alpha = 0.025f),
+            accentBorder.copy(alpha = (borderAlpha * 0.42f).coerceAtMost(0.32f))
         )
     )
-    val sheenBrush = Brush.verticalGradient(
+    val diagonalRefractionBrush = Brush.linearGradient(
         colors = listOf(
-            Color.White.copy(alpha = 0.055f),
-            Color.Transparent
+            Color.White.copy(alpha = 0.095f),
+            Color.White.copy(alpha = 0.025f),
+            Color.Transparent,
+            accentBorder.copy(alpha = 0.035f)
         )
+    )
+    val topMeniscusBrush = Brush.verticalGradient(
+        0.0f to Color.White.copy(alpha = 0.09f),
+        0.24f to Color.Transparent,
+        1.0f to Color.Black.copy(alpha = 0.08f)
     )
     Box(
         modifier = modifier
             .clip(shape)
             .background(tint)
-            .background(sheenBrush)
-            .border(BorderStroke(1.dp, borderBrush), shape),
+            .background(diagonalRefractionBrush)
+            .background(topMeniscusBrush)
+            .border(BorderStroke(1.dp, prismBorderBrush), shape),
         content = content
     )
 }
@@ -166,9 +219,19 @@ fun TactileGlassCard(
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.975f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        targetValue = if (pressed) 0.972f else 1f,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMediumLow),
         label = "cardScale"
+    )
+    val animatedBorderAlpha by animateFloatAsState(
+        targetValue = if (pressed) (borderAlpha + 0.18f).coerceAtMost(0.68f) else borderAlpha,
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "cardBorderGlow"
+    )
+    val pressSheenAlpha by animateFloatAsState(
+        targetValue = if (pressed) 0.08f else 0f,
+        animationSpec = tween(180, easing = FastOutSlowInEasing),
+        label = "cardPressSheen"
     )
     GlassSurface(
         modifier = modifier
@@ -184,9 +247,24 @@ fun TactileGlassCard(
         shape = shape,
         tint = tint,
         accentBorder = accentBorder,
-        borderAlpha = if (pressed) (borderAlpha + 0.14f).coerceAtMost(0.6f) else borderAlpha,
-        content = content
-    )
+        borderAlpha = animatedBorderAlpha
+    ) {
+        if (pressSheenAlpha > 0.002f) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                Color.White.copy(alpha = pressSheenAlpha),
+                                Color.Transparent
+                            )
+                        )
+                    )
+            )
+        }
+        content()
+    }
 }
 
 /**
@@ -215,7 +293,7 @@ fun VesperSegmentedToggle(
         val segmentWidth: Dp = maxWidth / count
         val indicatorOffset by animateDpAsState(
             targetValue = segmentWidth * selectedIndex.coerceIn(0, count - 1),
-            animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMedium),
+            animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
             label = "segOffset"
         )
         Box(
@@ -225,18 +303,38 @@ fun VesperSegmentedToggle(
                 .fillMaxHeight()
                 .clip(RoundedCornerShape(11.dp))
                 .background(
-                    Brush.verticalGradient(
-                        listOf(accent.copy(alpha = 0.28f), accent.copy(alpha = 0.16f))
+                    Brush.linearGradient(
+                        listOf(
+                            accent.copy(alpha = 0.34f),
+                            accent.copy(alpha = 0.18f),
+                            Color.White.copy(alpha = 0.08f)
+                        )
                     )
                 )
-                .border(1.dp, accent.copy(alpha = 0.42f), RoundedCornerShape(11.dp))
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to Color.White.copy(alpha = 0.16f),
+                        0.45f to Color.Transparent
+                    )
+                )
+                .border(
+                    1.dp,
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.45f),
+                            accent.copy(alpha = 0.50f),
+                            accent.copy(alpha = 0.22f)
+                        )
+                    ),
+                    RoundedCornerShape(11.dp)
+                )
         )
         Row(modifier = Modifier.fillMaxSize()) {
             options.forEachIndexed { idx, label ->
                 val isSelected = idx == selectedIndex
                 val textColor by animateColorAsState(
                     targetValue = if (isSelected) TextPrimary else TextSecondary,
-                    animationSpec = tween(180),
+                    animationSpec = tween(240, easing = FastOutSlowInEasing),
                     label = "segColor"
                 )
                 Box(
@@ -280,28 +378,45 @@ fun VesperPillChip(
     onClick: () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.95f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+        label = "chipScale"
+    )
     val bg by animateColorAsState(
-        targetValue = if (selected) accent.copy(alpha = 0.22f) else Color(0x99141C2B),
-        animationSpec = tween(160),
+        targetValue = if (selected) accent.copy(alpha = 0.26f) else Color(0x94141D2D),
+        animationSpec = tween(240, easing = FastOutSlowInEasing),
         label = "chipBg"
     )
     val borderColor by animateColorAsState(
-        targetValue = if (selected) accent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.08f),
-        animationSpec = tween(160),
+        targetValue = if (selected) accent.copy(alpha = 0.62f) else Color.White.copy(alpha = 0.12f),
+        animationSpec = tween(240, easing = FastOutSlowInEasing),
         label = "chipBorder"
     )
     val textColor by animateColorAsState(
         targetValue = if (selected) TextPrimary else TextSecondary,
-        animationSpec = tween(160),
+        animationSpec = tween(240, easing = FastOutSlowInEasing),
         label = "chipText"
     )
     Box(
         modifier = modifier
+            .scale(scale)
             .height(32.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(bg)
+            .background(
+                Brush.verticalGradient(
+                    0.0f to Color.White.copy(alpha = if (selected) 0.14f else 0.06f),
+                    0.5f to Color.Transparent
+                )
+            )
             .border(1.dp, borderColor, RoundedCornerShape(999.dp))
-            .clickable {
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null
+            ) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
@@ -753,17 +868,17 @@ fun VesperCircleSlider(
 
     val thumbRadius by animateDpAsState(
         targetValue = if (pressed) 11.5.dp else 7.dp,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
         label = "circleSliderThumb"
     )
     val haloRadius by animateDpAsState(
-        targetValue = if (pressed) 17.dp else 0.dp,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        targetValue = if (pressed) 18.dp else 0.dp,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
         label = "circleSliderHalo"
     )
     val trackHeight by animateDpAsState(
         targetValue = if (pressed) 5.5.dp else 4.dp,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
         label = "circleSliderTrack"
     )
 
@@ -783,9 +898,12 @@ fun VesperCircleSlider(
                 detectTapGestures(
                     onPress = { offset ->
                         pressed = true
-                        dispatchAt(offset.x, size.width.toFloat(), padXPx)
-                        tryAwaitRelease()
-                        pressed = false
+                        try {
+                            dispatchAt(offset.x, size.width.toFloat(), padXPx)
+                            tryAwaitRelease()
+                        } finally {
+                            pressed = false
+                        }
                     }
                 )
             }
