@@ -21,6 +21,8 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -202,12 +204,23 @@ private fun VesperAppShell(
             AnimatedContent(
                 targetState = route,
                 transitionSpec = {
+                    val easing = FastOutSlowInEasing
                     if (targetState != VesperRoute.HOME) {
-                        (fadeIn(tween(220)) + slideInHorizontally(tween(240)) { it / 10 })
-                            .togetherWith(fadeOut(tween(160)))
+                        (fadeIn(tween(280, easing = easing)) +
+                            slideInHorizontally(tween(300, easing = easing)) { it / 12 } +
+                            scaleIn(tween(300, easing = easing), initialScale = 0.975f))
+                            .togetherWith(
+                                fadeOut(tween(200, easing = easing)) +
+                                    scaleOut(tween(220, easing = easing), targetScale = 0.985f)
+                            )
                     } else {
-                        (fadeIn(tween(220)) + slideInHorizontally(tween(240)) { -it / 10 })
-                            .togetherWith(fadeOut(tween(160)))
+                        (fadeIn(tween(280, easing = easing)) +
+                            slideInHorizontally(tween(300, easing = easing)) { -it / 12 } +
+                            scaleIn(tween(300, easing = easing), initialScale = 0.98f))
+                            .togetherWith(
+                                fadeOut(tween(200, easing = easing)) +
+                                    slideOutHorizontally(tween(240, easing = easing)) { it / 14 }
+                            )
                     }
                 },
                 label = "routeTransition"

@@ -11,6 +11,10 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -430,7 +434,16 @@ fun WorshipPresentScreen(
         ) { padding ->
             AnimatedContent(
                 targetState = activeTab,
-                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                transitionSpec = {
+                    val dir = if (targetState >= initialState) 1 else -1
+                    (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                        slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { dir * (it / 16) } +
+                        scaleIn(tween(260, easing = FastOutSlowInEasing), initialScale = 0.988f))
+                        .togetherWith(
+                            fadeOut(tween(170, easing = FastOutSlowInEasing)) +
+                                slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { -dir * (it / 20) }
+                        )
+                },
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
@@ -1520,7 +1533,7 @@ private fun OrganizedBibleBrowser(
                     }
                 }
 
-                AnimatedVisibility(visible = bibleBarExpanded, enter = expandVertically(), exit = shrinkVertically()) {
+                AnimatedVisibility(visible = bibleBarExpanded, enter = expandVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(220, easing = FastOutSlowInEasing)), exit = shrinkVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)) + fadeOut(tween(160, easing = FastOutSlowInEasing))) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (hasSelection) {
                             Row(
@@ -1714,7 +1727,7 @@ private fun OrganizedBibleBrowser(
 
 
                 // Collapsible Chapter Grid
-                AnimatedVisibility(visible = showChapterPicker, enter = expandVertically(), exit = shrinkVertically()) {
+                AnimatedVisibility(visible = showChapterPicker, enter = expandVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(220, easing = FastOutSlowInEasing)), exit = shrinkVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)) + fadeOut(tween(160, easing = FastOutSlowInEasing))) {
                     NumberPillGrid(
                         count = book.chapters,
                         selected = activeChapter,
@@ -1727,7 +1740,7 @@ private fun OrganizedBibleBrowser(
                 }
 
                 // Collapsible Verse Jump Grid
-                AnimatedVisibility(visible = showVersePicker, enter = expandVertically(), exit = shrinkVertically()) {
+                AnimatedVisibility(visible = showVersePicker, enter = expandVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(220, easing = FastOutSlowInEasing)), exit = shrinkVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)) + fadeOut(tween(160, easing = FastOutSlowInEasing))) {
                     NumberPillGrid(
                         count = verses.size,
                         selected = -1,
@@ -1876,7 +1889,7 @@ private fun CollapsibleBookRow(
                     )
                 }
             }
-            AnimatedVisibility(visible = expanded, enter = expandVertically(), exit = shrinkVertically()) {
+            AnimatedVisibility(visible = expanded, enter = expandVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(220, easing = FastOutSlowInEasing)), exit = shrinkVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)) + fadeOut(tween(160, easing = FastOutSlowInEasing))) {
                 NumberPillGrid(
                     count = book.chapters,
                     selected = -1,

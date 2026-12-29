@@ -21,6 +21,9 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -1345,8 +1348,8 @@ fun ChoirSyncScreen(
                                 // Full Screen Lyrics toggle: ONLY shown when expanded (dockStage >= 1), hidden when collapsed
                                 AnimatedVisibility(
                                     visible = controllerExpanded,
-                                    enter = fadeIn(tween(180)),
-                                    exit = fadeOut(tween(140))
+                                    enter = fadeIn(tween(220, easing = FastOutSlowInEasing)) + scaleIn(tween(220, easing = FastOutSlowInEasing), initialScale = 0.90f),
+                                    exit = fadeOut(tween(160, easing = FastOutSlowInEasing)) + scaleOut(tween(160, easing = FastOutSlowInEasing), targetScale = 0.90f)
                                 ) {
                                     Row(
                                         modifier = Modifier
@@ -2494,7 +2497,7 @@ fun ChoirSyncScreen(
                                     fontWeight = FontWeight.Medium
                                 )
                             }
-                            AnimatedVisibility(visible = showTroubleshooting, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                            AnimatedVisibility(visible = showTroubleshooting, enter = expandVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(220, easing = FastOutSlowInEasing)), exit = shrinkVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)) + fadeOut(tween(160, easing = FastOutSlowInEasing))) {
                                 Column(Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(
                                         "Troubleshooting • RTT ${rttMs}ms • Drift ${if (lastDriftMs >= 0) "+" else ""}${lastDriftMs}ms",
