@@ -28,7 +28,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -40,6 +40,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vesperworship.app.ui.theme.*
@@ -96,6 +97,26 @@ fun VesperAmbientBackground(
         ),
         label = "driftSecondary"
     )
+    val topOrbColors = remember(accent) {
+        listOf(
+            accent.copy(alpha = 0.21f),
+            accent.copy(alpha = 0.07f),
+            Color.Transparent
+        )
+    }
+    val bottomOrbColors = remember(accent) {
+        listOf(
+            accent.copy(alpha = 0.11f),
+            Color(0xFF60A5FA).copy(alpha = 0.04f),
+            Color.Transparent
+        )
+    }
+    val causticOrbColors = remember {
+        listOf(
+            Color.White.copy(alpha = 0.032f),
+            Color.Transparent
+        )
+    }
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -108,11 +129,7 @@ fun VesperAmbientBackground(
             )
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(
-                        accent.copy(alpha = 0.21f),
-                        accent.copy(alpha = 0.07f),
-                        Color.Transparent
-                    ),
+                    colors = topOrbColors,
                     center = topCenter,
                     radius = size.maxDimension * 0.62f
                 ),
@@ -125,11 +142,7 @@ fun VesperAmbientBackground(
             )
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(
-                        accent.copy(alpha = 0.11f),
-                        Color(0xFF60A5FA).copy(alpha = 0.04f),
-                        Color.Transparent
-                    ),
+                    colors = bottomOrbColors,
                     center = bottomCenter,
                     radius = size.maxDimension * 0.50f
                 ),
@@ -142,10 +155,7 @@ fun VesperAmbientBackground(
             )
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.032f),
-                        Color.Transparent
-                    ),
+                    colors = causticOrbColors,
                     center = causticCenter,
                     radius = size.maxDimension * 0.36f
                 ),
@@ -170,27 +180,33 @@ fun GlassSurface(
     borderAlpha: Float = 0.18f,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val prismBorderBrush = Brush.linearGradient(
-        colors = listOf(
-            accentBorder.copy(alpha = (borderAlpha + 0.10f).coerceAtMost(0.70f)),
-            Color.White.copy(alpha = 0.09f),
-            Color.White.copy(alpha = 0.025f),
-            accentBorder.copy(alpha = (borderAlpha * 0.42f).coerceAtMost(0.32f))
+    val prismBorderBrush = remember(accentBorder, borderAlpha) {
+        Brush.linearGradient(
+            colors = listOf(
+                accentBorder.copy(alpha = (borderAlpha + 0.10f).coerceAtMost(0.70f)),
+                Color.White.copy(alpha = 0.09f),
+                Color.White.copy(alpha = 0.025f),
+                accentBorder.copy(alpha = (borderAlpha * 0.42f).coerceAtMost(0.32f))
+            )
         )
-    )
-    val diagonalRefractionBrush = Brush.linearGradient(
-        colors = listOf(
-            Color.White.copy(alpha = 0.095f),
-            Color.White.copy(alpha = 0.025f),
-            Color.Transparent,
-            accentBorder.copy(alpha = 0.035f)
+    }
+    val diagonalRefractionBrush = remember(accentBorder) {
+        Brush.linearGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.095f),
+                Color.White.copy(alpha = 0.025f),
+                Color.Transparent,
+                accentBorder.copy(alpha = 0.035f)
+            )
         )
-    )
-    val topMeniscusBrush = Brush.verticalGradient(
-        0.0f to Color.White.copy(alpha = 0.09f),
-        0.24f to Color.Transparent,
-        1.0f to Color.Black.copy(alpha = 0.08f)
-    )
+    }
+    val topMeniscusBrush = remember {
+        Brush.verticalGradient(
+            0.0f to Color.White.copy(alpha = 0.09f),
+            0.24f to Color.Transparent,
+            1.0f to Color.Black.copy(alpha = 0.08f)
+        )
+    }
     Box(
         modifier = modifier
             .clip(shape)
@@ -235,7 +251,10 @@ fun TactileGlassCard(
     )
     GlassSurface(
         modifier = modifier
-            .scale(scale)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -298,7 +317,7 @@ fun VesperSegmentedToggle(
         )
         Box(
             modifier = Modifier
-                .offset(x = indicatorOffset)
+                .offset { IntOffset(indicatorOffset.roundToPx(), 0) }
                 .width(segmentWidth)
                 .fillMaxHeight()
                 .clip(RoundedCornerShape(11.dp))
@@ -402,7 +421,10 @@ fun VesperPillChip(
     )
     Box(
         modifier = modifier
-            .scale(scale)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .height(32.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(bg)
@@ -475,9 +497,13 @@ fun VesperLivePulseDot(
         Box(
             modifier = Modifier
                 .size(size)
-                .scale(ringScale)
+                .graphicsLayer {
+                    scaleX = ringScale
+                    scaleY = ringScale
+                    alpha = ringAlpha
+                }
                 .clip(CircleShape)
-                .background(activeColor.copy(alpha = ringAlpha))
+                .background(activeColor)
         )
         Box(
             modifier = Modifier
