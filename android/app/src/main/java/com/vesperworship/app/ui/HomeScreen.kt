@@ -27,7 +27,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -669,7 +669,7 @@ private fun CircularGlassIconButton(
     Box(
         modifier = Modifier
             .size(38.dp)
-            .scale(scale)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(CircleShape)
             .background(
                 Brush.verticalGradient(
@@ -723,7 +723,7 @@ private fun ContinueRehearsalStrip(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .scale(scale)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(shape)
             .background(
                 Brush.verticalGradient(listOf(Color(0xE0171D28), Color(0xE60F141D)))
@@ -895,7 +895,7 @@ private fun StudioPillActionButton(
     Row(
         modifier = modifier
             .height(46.dp)
-            .scale(scale)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(shape)
             .background(containerBrush)
             .border(1.dp, borderBrush, shape)
@@ -1075,7 +1075,7 @@ private fun DockItem(
     val tint = if (highlighted) Color(0xFFF8FAFC) else Color(0xFF94A3B8)
     Column(
         modifier = modifier
-            .scale(scale)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(RoundedCornerShape(18.dp))
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(vertical = 4.dp),
