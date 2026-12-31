@@ -69,7 +69,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -467,7 +467,10 @@ fun WorshipPresentScreen(
             containerColor = SlateCard,
             title = { Text("Custom Slide Interval", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Text("Set how many seconds each slide stays on screen (1–300s).", color = TextSecondary, fontSize = 12.5.sp)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
@@ -731,7 +734,7 @@ private fun StageBouncyIconButton(
     Box(
         modifier = Modifier
             .size(36.dp)
-            .scale(scale)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(CircleShape)
             .background(Color(0xCC161C27))
             .border(1.dp, Color.White.copy(alpha = if (enabled) 0.14f else 0.05f), CircleShape)
@@ -1111,7 +1114,7 @@ private fun StageModePill(
     Box(
         modifier = modifier
             .height(36.dp)
-            .scale(scale)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(shape)
             .background(bgColor)
             .border(1.dp, if (selected) activeBorder else Color.White.copy(alpha = 0.12f), shape)
@@ -1166,7 +1169,7 @@ private fun FloatingStageTabDock(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .scale(scale)
+                    .graphicsLayer { scaleX = scale; scaleY = scale }
                     .clip(RoundedCornerShape(20.dp))
                     .background(if (selected) StageChampagne.copy(alpha = 0.14f) else Color.Transparent)
                     .clickable(interactionSource = interaction, indication = null) { onSelect(idx) }
@@ -1198,7 +1201,7 @@ private fun StagePrimaryPill(
     )
     Box(
         modifier = modifier
-            .scale(scale)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(RoundedCornerShape(50))
             .background(Brush.verticalGradient(listOf(Color(0xEB352817), StageChampagneFill)))
             .border(1.dp, StageChampagne.copy(alpha = 0.65f), RoundedCornerShape(50))
@@ -2697,7 +2700,10 @@ private fun ServiceOperatorTab(state: VesperUiState, onApply: (String) -> Unit) 
             containerColor = StageSmokedCard,
             title = { Text("Create New Sermon Title", color = TextPrimary, fontWeight = FontWeight.SemiBold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
                         "Start a fresh sermon deck with its own title and collapsible outline slides.",
                         color = TextSecondary,
